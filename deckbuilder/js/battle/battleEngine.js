@@ -142,11 +142,8 @@
 
       logMsg(`⚔️ ${tag} <strong>${attackerCard?.nombre || attackerSlot.character}</strong> declara un ataque contra <strong>${victimCard?.nombre || victimSlot.character}</strong> (Ataque ${attackerSlot.attacksDeclared}/${maxAttacks}).`, 'var(--accent-danger)');
 
-      // Triggers previos al choque (ej. Chiako BBX-SP319 si es blanco de ataque)
-      if (victimSlot.character === 'BBX-SP319' && typeof root.checkAndTriggerChiakoSP319AttackTarget === 'function') {
-        root.checkAndTriggerChiakoSP319AttackTarget(oppOwner, targetSlotIndex, owner);
-      }
-
+      // Todo lo que sigue a las reacciones previas al choque se ejecuta en `afterReactions` (pueden requerir una decisión del defensor)
+      const afterReactions = () => {
       // Reacción de mano opcional: Resistir (BBX-SP060)
       const defenderHand = oppOwner === 'player' ? state.hand : state.opponentHand;
       const isResistirBlocked = (typeof root.RulesEngine !== 'undefined' && root.RulesEngine.isSkillHandEffectBlocked)
@@ -211,6 +208,19 @@
         resolveCombatDamage();
       }
 
+      };   // fin de afterReactions
+
+      // Chiako BBX-SP319 (opcional, "puedes"): cualquier Chiako atacado; el defensor humano decide, la IA lo resuelve sola
+      const victimIsChiako = victimCard && victimCard.nombre.includes('Chiako');
+      if (victimIsChiako && typeof root.checkAndTriggerChiakoSP319Menu === 'function') {
+        root.checkAndTriggerChiakoSP319Menu(oppOwner, victimSlot, afterReactions);
+      } else {
+        if (victimIsChiako && typeof root.checkAndTriggerChiakoSP319AttackTarget === 'function') {
+          root.checkAndTriggerChiakoSP319AttackTarget(oppOwner, targetSlotIndex, owner);
+        }
+        afterReactions();
+      }
+
       return true;
     },
 
@@ -251,7 +261,8 @@
           ? slot.skills.splice(opts.skillIndex, 1)[0]
           : slot.skills.pop();
 
-        myGrave.push(removedSkill);
+        if (typeof root.pushSkillToGraveByBattle === 'function') root.pushSkillToGraveByBattle(removedSkill, owner);
+        else myGrave.push(removedSkill);
         const skCard = getCard(removedSkill);
         logMsg(`💥 ${tag} <strong>${charCard?.nombre || slot.character}</strong> sobrevivió al combate perdiendo su Skill <strong>${skCard?.nombre || removedSkill}</strong>.`, 'var(--accent-warning)');
 

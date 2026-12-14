@@ -38,6 +38,61 @@
     return null;
   }
 
+  // Reacciones del jugador cuando el RIVAL agrega cartas de su deck a su mano por el efecto de un Personaje (Relámpago SP103, Inestabilidad SP065)
+  function notifyOpponentAddedFromDeck(owner) {
+    if (owner !== 'opponent') return;
+    if (typeof root.checkAndTriggerInestabilidad === 'function') root.checkAndTriggerInestabilidad('opponent');
+    if (typeof root.checkAndTriggerRelampago === 'function') root.checkAndTriggerRelampago('opponent');
+  }
+
+  function isDeidaOwnSkill(id) {
+    const c = getCard(id);
+    return !!c && c.tipo === 'Skill' && c.portador === 'Deida';
+  }
+
+  // Katherine (SP085), Penumbra, Contrato (SP419) o una Skill declarada por Nobuko SP189 impiden portar desde esa zona.
+  function canEquipFromZoneSafe(zone, id) {
+    return (typeof root.canEquipFromZone === 'function') ? root.canEquipFromZone(zone, id) : true;
+  }
+
+  // Elecciones del ADVERSARIO de quien activa: cuando activa la IA ('opponent'), las toma el jugador humano con una ventana.
+  function humanAdversaryChooser(owner) {
+    const st = (typeof root.playtestState !== 'undefined' && root.playtestState) ? root.playtestState : null;
+    if (owner !== 'opponent' || !st || !st.isDuelVsAI) return null;
+    if (typeof document === 'undefined' || !document.body) return null;
+    const single = (typeof root.openCardChooserModal === 'function') ? root.openCardChooserModal : (typeof openCardChooserModal === 'function' ? openCardChooserModal : null);
+    const multi = (typeof root.openUpToMultiCardChooserModal === 'function') ? root.openUpToMultiCardChooserModal : (typeof openUpToMultiCardChooserModal === 'function' ? openUpToMultiCardChooserModal : null);
+    if (!single || !multi) return null;
+    return { single, multi };
+  }
+
+  // "Revela las primeras N cartas de tu deck, entonces tu adversario elige 2 de ellas: agrégalas a tu mano" (Nobuko SP259, Deida SP216).
+  function revealAndAdversaryPicks({ slot, owner, myDeck, myHand, tag, reveal, pick, name, cb }) {
+    const revealed = myDeck.splice(0, reveal);
+    const finish = (idxs) => {
+      const n = Math.min(pick, revealed.length);
+      const chosen = [];
+      (idxs || []).forEach(i => { if (i >= 0 && i < revealed.length && !chosen.includes(i) && chosen.length < n) chosen.push(i); });
+      for (let i = 0; i < revealed.length && chosen.length < n; i++) if (!chosen.includes(i)) chosen.push(i);
+      const chosenIds = chosen.map(i => revealed[i]);
+      const rest = revealed.filter((_, i) => !chosen.includes(i));
+      chosenIds.forEach(id => myHand.push(id));
+      rest.reverse().forEach(id => myDeck.unshift(id));
+      logMsg(`${tag} ${name} reveló ${revealed.length} cartas; el adversario eligió: <strong>${chosenIds.map(id => getCard(id)?.nombre || id).join('</strong>, <strong>')}</strong>.`, 'var(--accent-purple)');
+      slot.effectUsed = true;
+      updateView();
+      notifyOpponentAddedFromDeck(owner);
+      if (cb) cb(true);
+      return true;
+    };
+    const chooser = humanAdversaryChooser(owner);
+    if (chooser) {
+      chooser.multi(revealed.map(id => ({ id, owner: 'opponent' })), `${name} rival: el adversario elige ${Math.min(pick, revealed.length)} de las ${revealed.length} cartas reveladas para su mano`, Math.min(pick, revealed.length), (idxs) => finish(idxs));
+      return true;
+    }
+    return finish([]);
+  }
+
   function shuffle(arr) {
     if (typeof root.shuffleArray === 'function') root.shuffleArray(arr);
     else if (typeof shuffleArray === 'function') shuffleArray(arr);
@@ -155,6 +210,10 @@
           if (cb) cb(false);
           return false;
         }
+        if (typeof root.canEquipFromZone === 'function' && !root.canEquipFromZone('deck')) {   // Katherine SP085
+          if (cb) cb(false);
+          return false;
+        }
         const idx = myDeck.indexOf('BBX-SP012');
         if (idx === -1) {
           if (cb) cb(false);
@@ -246,11 +305,19 @@
           if (cb) cb(false);
           return false;
         }
+        if (typeof root.isVoidOhActive === 'function' && root.isVoidOhActive()) {   // Void-oh SP308: nadie roba 2+ por efectos de cartas en el campo
+          if (cb) cb(false);
+          return false;
+        }
         const d1 = myDeck.shift();
         const d2 = myDeck.shift();
         myHand.push(d1, d2);
+        // "después pon 2 cartas de tu mano en el tope del deck" (simplificado: devuelve las 2 últimas de la mano)
+        const back2 = myHand.pop();
+        const back1 = myHand.pop();
+        myDeck.unshift(back1, back2);
         slot.effectUsed = true;
-        logMsg(`${tag} Bao (SP046) robó 2 cartas de su deck.`, 'var(--accent-purple)');
+        logMsg(`${tag} Bao (SP046) robó 2 cartas y puso 2 cartas de su mano en el tope de su deck.`, 'var(--accent-purple)');
         updateView();
         if (cb) cb(true);
         return true;
@@ -266,7 +333,7 @@
         }
         const isHarukaSkill = id => {
           const c = getCard(id);
-          return c && c.tipo === 'Skill' && c.portador && c.portador.includes('Haruka');
+          return c && c.tipo === 'Skill' && c.portador && (typeof root.isCarrierMatch === 'function' ? root.isCarrierMatch(c.portador, getCard(slot.character)) : c.portador.includes('Haruka'));
         };
         const harukaSkills = myDeck.filter(isHarukaSkill);
         if (harukaSkills.length === 0) {
@@ -567,34 +634,175 @@
         return applyChoice(personajesEnDeck[0]);
       },
 
-      // Nobuko (BBX-SP259): Requisito 1+ Skills, revelar 3 del tope y añadir Personaje o Skill propia a mano
-      'BBX-SP259': (slotIndex, owner = 'player', opts = {}, cb = null) => {
+      // Helica (BBX-SP111): [Req: 2+ Skills] 1 vez por turno, revela las 2 primeras de tu deck, entonces puedes agregar 1 de ellas a tu mano.
+      'BBX-SP111': (slotIndex, owner = 'player', opts = {}, cb = null) => {
         const { mySlots, myDeck, myHand, tag } = getState(owner);
         const slot = mySlots[slotIndex];
-        if (!slot || !slot.skills || slot.skills.length < 1 || myDeck.length < 3) {
-          if (cb) cb(false);
-          return false;
-        }
-        const revealed = myDeck.splice(0, 3);
-        const matchIdx = revealed.findIndex(id => {
-          const c = getCard(id);
-          return c && (c.tipo === 'Personaje' || (c.tipo === 'Skill' && c.portador && c.portador.includes('Nobuko')));
-        });
-        if (matchIdx !== -1) {
-          const chosen = revealed.splice(matchIdx, 1)[0];
-          myHand.push(chosen);
-          revealed.forEach(id => myDeck.push(id));
-          shuffle(myDeck);
-          logMsg(`${tag} Nobuko (SP259) añadió <strong>${getCard(chosen)?.nombre || chosen}</strong> a la mano.`, 'var(--accent-purple)');
-        } else {
-          revealed.forEach(id => myDeck.push(id));
-          shuffle(myDeck);
-          logMsg(`${tag} Nobuko (SP259) reveló 3 cartas sin coincidencias y barajó el deck.`, 'var(--text-muted)');
-        }
+        if (!slot || !slot.skills || slot.skills.length < 2 || slot.effectUsed || myDeck.length === 0) { if (cb) cb(false); return false; }
+        const revealed = myDeck.slice(0, 2);
+        // IA: prefiere la Skill revelada; si no hay, la primera
+        let pick = revealed.findIndex(id => getCard(id)?.tipo === 'Skill');
+        if (pick === -1) pick = 0;
+        const id = myDeck.splice(pick, 1)[0];
+        myHand.push(id);
+        logMsg(`${tag} Helica (SP111) reveló ${revealed.length} cartas y agregó <strong>${getCard(id)?.nombre || id}</strong> a su mano.`, 'var(--accent-purple)');
+        notifyOpponentAddedFromDeck(owner);
         slot.effectUsed = true;
         updateView();
         if (cb) cb(true);
         return true;
+      },
+
+      // Helica (BBX-SP146): 1 vez por turno, revela las 2 primeras de tu deck; si una es un Personaje, puedes agregarlo a tu mano.
+      'BBX-SP146': (slotIndex, owner = 'player', opts = {}, cb = null) => {
+        const { mySlots, myDeck, myHand, tag } = getState(owner);
+        const slot = mySlots[slotIndex];
+        if (!slot || slot.effectUsed || myDeck.length === 0) { if (cb) cb(false); return false; }
+        const revealed = myDeck.slice(0, 2);
+        const pick = revealed.findIndex(id => getCard(id)?.tipo === 'Personaje');
+        slot.effectUsed = true;   // el efecto se usó aunque no haya Personaje entre las reveladas
+        if (pick !== -1) {
+          const id = myDeck.splice(pick, 1)[0];
+          myHand.push(id);
+          logMsg(`${tag} Helica (SP146) reveló ${revealed.length} cartas y agregó <strong>${getCard(id)?.nombre || id}</strong> a su mano.`, 'var(--accent-purple)');
+          notifyOpponentAddedFromDeck(owner);
+        } else {
+          logMsg(`${tag} Helica (SP146) reveló ${revealed.length} cartas: ninguna era un Personaje.`, 'var(--text-muted)');
+        }
+        updateView();
+        if (cb) cb(true);
+        return true;
+      },
+
+      // Helica (BBX-SP185): 1 vez por turno, revela la carta del tope de tu deck; si es una Skill o un Personaje Helica, puedes agregarla a tu mano.
+      'BBX-SP185': (slotIndex, owner = 'player', opts = {}, cb = null) => {
+        const { mySlots, myDeck, myHand, tag } = getState(owner);
+        const slot = mySlots[slotIndex];
+        if (!slot || slot.effectUsed || myDeck.length === 0) { if (cb) cb(false); return false; }
+        const top = myDeck[0];
+        const c = getCard(top);
+        slot.effectUsed = true;
+        if (c && (c.tipo === 'Skill' || (c.tipo === 'Personaje' && c.nombre.includes('Helica')))) {
+          myDeck.shift();
+          myHand.push(top);
+          logMsg(`${tag} Helica (SP185) reveló <strong>${c.nombre}</strong> y la agregó a su mano.`, 'var(--accent-purple)');
+          notifyOpponentAddedFromDeck(owner);
+        } else {
+          logMsg(`${tag} Helica (SP185) reveló <strong>${c ? c.nombre : top}</strong>: no era una Skill ni un Personaje Helica.`, 'var(--text-muted)');
+        }
+        updateView();
+        if (cb) cb(true);
+        return true;
+      },
+
+      // Helica Avanzada (BBX-SP199): 1 vez por turno, agrega a tu mano desde tu deck o cementerio 1 Skill "Vendaval de cristales".
+      'BBX-SP199': (slotIndex, owner = 'player', opts = {}, cb = null) => {
+        const { mySlots, myDeck, myGrave, myHand, tag } = getState(owner);
+        const slot = mySlots[slotIndex];
+        if (!slot || slot.effectUsed) { if (cb) cb(false); return false; }
+        let from = null;
+        let idx = myDeck.indexOf('BBX-SP102');
+        if (idx !== -1) { from = 'deck'; myDeck.splice(idx, 1); }
+        else { idx = myGrave.indexOf('BBX-SP102'); if (idx !== -1) { from = 'cementerio'; myGrave.splice(idx, 1); } }
+        if (!from) { if (cb) cb(false); return false; }
+        myHand.push('BBX-SP102');
+        if (from === 'deck') shuffle(myDeck);
+        logMsg(`${tag} Helica Avanzada (SP199) agregó <strong>Vendaval de cristales</strong> a su mano desde su ${from}.`, 'var(--accent-purple)');
+        notifyOpponentAddedFromDeck(owner);
+        slot.effectUsed = true;
+        updateView();
+        if (cb) cb(true);
+        return true;
+      },
+
+      // Deida (BBX-SP091): [Req: 1+ Skills] 1 vez por turno, puedes portarle 1 Skill propia de Deida desde el cementerio.
+      'BBX-SP091': (slotIndex, owner = 'player', opts = {}, cb = null) => {
+        const { mySlots, myGrave, tag } = getState(owner);
+        const slot = mySlots[slotIndex];
+        if (!slot || !slot.skills || slot.skills.length < 1 || slot.effectUsed) { if (cb) cb(false); return false; }
+        const elig = myGrave.filter(id => isDeidaOwnSkill(id) && !(id === 'BBX-SP104' && slot.skills.includes('BBX-SP104')) && canEquipFromZoneSafe('grave', id));
+        if (elig.length === 0) { if (cb) cb(false); return false; }
+        const id = (opts && opts.targetId && elig.includes(opts.targetId)) ? opts.targetId : elig[0];
+        myGrave.splice(myGrave.indexOf(id), 1);
+        slot.skills.push(id);
+        logMsg(`${tag} Deida (SP091) portó <strong>${getCard(id)?.nombre || id}</strong> desde el cementerio.`, 'var(--accent-purple)');
+        slot.effectUsed = true;
+        updateView();
+        if (cb) cb(true);
+        return true;
+      },
+
+      // Deida Avanzada (BBX-SP107): [Req: 3+ Skills] 1 vez por turno, puedes portarle 1 Skill propia de Deida desde tu deck o cementerio.
+      'BBX-SP107': (slotIndex, owner = 'player', opts = {}, cb = null) => {
+        const { mySlots, myGrave, myDeck, tag } = getState(owner);
+        const slot = mySlots[slotIndex];
+        if (!slot || !slot.skills || slot.skills.length < 3 || slot.effectUsed) { if (cb) cb(false); return false; }
+        const ok = (id) => isDeidaOwnSkill(id) && !(id === 'BBX-SP104' && slot.skills.includes('BBX-SP104'));
+        const fromGrave = myGrave.filter(id => ok(id) && canEquipFromZoneSafe('grave', id));
+        const fromDeck = myDeck.filter(id => ok(id) && canEquipFromZoneSafe('deck', id));
+        if (fromGrave.length === 0 && fromDeck.length === 0) { if (cb) cb(false); return false; }
+        let zone, id;
+        if (opts && opts.targetId && fromGrave.includes(opts.targetId)) { zone = 'grave'; id = opts.targetId; }
+        else if (opts && opts.targetId && fromDeck.includes(opts.targetId)) { zone = 'deck'; id = opts.targetId; }
+        else if (fromGrave.length > 0) { zone = 'grave'; id = fromGrave[0]; }
+        else { zone = 'deck'; id = fromDeck[0]; }
+        const src = zone === 'grave' ? myGrave : myDeck;
+        src.splice(src.indexOf(id), 1);
+        slot.skills.push(id);
+        if (zone === 'deck') shuffle(myDeck);
+        logMsg(`${tag} Deida Avanzada (SP107) portó <strong>${getCard(id)?.nombre || id}</strong> desde ${zone === 'deck' ? 'el deck' : 'el cementerio'}.`, 'var(--accent-purple)');
+        slot.effectUsed = true;
+        updateView();
+        if (cb) cb(true);
+        return true;
+      },
+
+      // Deida (BBX-SP115): [Req: 10+ Skills] 1 vez por turno, puedes hacer que tu adversario mande 1 Personaje directamente desde su deck a su banca.
+      'BBX-SP115': (slotIndex, owner = 'player', opts = {}, cb = null) => {
+        const { mySlots, oppDeck, oppBench, tag } = getState(owner);
+        const slot = mySlots[slotIndex];
+        if (!slot || !slot.skills || slot.skills.length < 10 || slot.effectUsed) { if (cb) cb(false); return false; }
+        const cands = oppDeck.filter(id => getCard(id)?.tipo === 'Personaje');
+        if (cands.length === 0) { if (cb) cb(false); return false; }
+        const apply = (chosenId) => {
+          const idx = oppDeck.indexOf(chosenId);
+          if (idx === -1) { if (cb) cb(false); return false; }
+          oppDeck.splice(idx, 1);
+          oppBench.push({ id: chosenId, effectUsed: false });
+          shuffle(oppDeck);
+          slot.effectUsed = true;
+          logMsg(`${tag} Deida (SP115): el adversario mandó a <strong>${getCard(chosenId)?.nombre || chosenId}</strong> a su banca desde su deck.`, 'var(--accent-purple)');
+          updateView();
+          if (cb) cb(true);
+          return true;
+        };
+        if (opts && opts.targetId && cands.includes(opts.targetId)) return apply(opts.targetId);
+        // Quien elige el Personaje es el ADVERSARIO de quien activa: si activa la IA, decide el jugador humano.
+        const chooser = humanAdversaryChooser(owner);
+        if (chooser) {
+          chooser.single(cands.map(id => ({ id, owner: 'player' })), 'Deida rival (SP115): elige 1 Personaje de tu deck para mandar a tu Banca', (idx) => apply(cands[idx]), () => apply(cands[0]));
+          return true;
+        }
+        return apply(cands[0]);
+      },
+
+      // Deida (BBX-SP216): [Req: 2+ Skills] 1 vez por turno, revela las primeras 5 cartas de tu deck, entonces tu adversario elige 2 de ellas: agrégalas a tu mano.
+      'BBX-SP216': (slotIndex, owner = 'player', opts = {}, cb = null) => {
+        const { mySlots, myDeck, myHand, tag } = getState(owner);
+        const slot = mySlots[slotIndex];
+        if (!slot || !slot.skills || slot.skills.length < 2 || slot.effectUsed || myDeck.length === 0) { if (cb) cb(false); return false; }
+        return revealAndAdversaryPicks({ slot, owner, myDeck, myHand, tag, reveal: 5, pick: 2, name: 'Deida (SP216)', cb });
+      },
+
+      // Nobuko (BBX-SP259): [Req: 1+ Skills] 1 vez por turno, revela las 3 primeras cartas de tu deck, entonces tu adversario elige 2 de ellas: agrégalas a tu mano.
+      'BBX-SP259': (slotIndex, owner = 'player', opts = {}, cb = null) => {
+        const { mySlots, myDeck, myHand, tag } = getState(owner);
+        const slot = mySlots[slotIndex];
+        if (!slot || !slot.skills || slot.skills.length < 1 || slot.effectUsed || myDeck.length === 0) {
+          if (cb) cb(false);
+          return false;
+        }
+        return revealAndAdversaryPicks({ slot, owner, myDeck, myHand, tag, reveal: 3, pick: 2, name: 'Nobuko (SP259)', cb });
       },
 
       // Marina (BBX-SP168): Enviar Skills portadas al cementerio hasta la cantidad de Personajes Marina en tu cementerio
@@ -682,41 +890,54 @@
         return true;
       },
 
-      // Haruka (BBX-SP269): Requisito 1+ Skills, añadir 1 Haruka de deck o cementerio a mano
+      // Haruka (BBX-SP269): [Requisito: 1+ Skills] Agrega "¡Drago-impacto arcano!" del deck a la mano, entonces envía 1 Skill propia de Haruka del deck al cementerio
       'BBX-SP269': (slotIndex, owner = 'player', opts = {}, cb = null) => {
-        const { mySlots, myDeck, myGrave, myHand, tag } = getState(owner);
+        const { state, mySlots, myDeck, myGrave, myHand, tag } = getState(owner);
         const slot = mySlots[slotIndex];
-        if (!slot || !slot.skills || slot.skills.length < 1) {
+        if (!slot || slot.effectUsed || !slot.skills || slot.skills.length < 1) {
           if (cb) cb(false);
           return false;
         }
-        const isHaruka = id => {
+        const dragoIdx = myDeck.findIndex(id => getCard(id)?.nombre === '¡Drago-impacto arcano!');
+        if (dragoIdx === -1) {
+          if (cb) cb(false);
+          return false;
+        }
+        const pulled = myDeck.splice(dragoIdx, 1)[0];
+        myHand.push(pulled);
+        logMsg(`${tag} Haruka (SP269) añadió a <strong>${getCard(pulled)?.nombre || pulled}</strong> a la mano desde el deck.`, 'var(--accent-purple)');
+
+        const harukaSkills = myDeck.filter(id => {
           const c = getCard(id);
-          return c && c.tipo === 'Personaje' && c.nombre && c.nombre.includes('Haruka');
-        };
-        const deckIdx = myDeck.findIndex(isHaruka);
-        if (deckIdx !== -1) {
-          const pulled = myDeck.splice(deckIdx, 1)[0];
-          myHand.push(pulled);
+          return c && c.tipo === 'Skill' && c.portador && c.portador.includes('Haruka');
+        });
+        const finish = (sentId) => {
+          if (sentId) {
+            const sIdx = myDeck.indexOf(sentId);
+            if (sIdx !== -1) myDeck.splice(sIdx, 1);
+            myGrave.push(sentId);
+            logMsg(`${tag} Haruka (SP269) envió <strong>${getCard(sentId)?.nombre || sentId}</strong> de su deck al cementerio.`, 'var(--accent-purple)');
+            if (typeof root.dispatchGraveTriggers === 'function') root.dispatchGraveTriggers(sentId, owner, { fromZone: 'deck', byEffect: true });
+          }
           shuffle(myDeck);
           slot.effectUsed = true;
-          logMsg(`${tag} Haruka (SP269) añadió a <strong>${getCard(pulled)?.nombre || pulled}</strong> a la mano desde el deck.`, 'var(--accent-purple)');
           updateView();
           if (cb) cb(true);
           return true;
-        }
-        const graveIdx = myGrave.findIndex(isHaruka);
-        if (graveIdx !== -1) {
-          const pulled = myGrave.splice(graveIdx, 1)[0];
-          myHand.push(pulled);
-          slot.effectUsed = true;
-          logMsg(`${tag} Haruka (SP269) añadió a <strong>${getCard(pulled)?.nombre || pulled}</strong> a la mano desde el cementerio.`, 'var(--accent-purple)');
-          updateView();
-          if (cb) cb(true);
+        };
+        if (harukaSkills.length === 0) return finish(null);
+
+        const isAI = state && state.isDuelVsAI && owner === 'opponent';
+        const openChooser = (typeof root.openCardChooserModal === 'function') ? root.openCardChooserModal : (typeof openCardChooserModal === 'function' ? openCardChooserModal : null);
+        if (!isAI && !(opts && opts.autoSelect) && openChooser && typeof document !== 'undefined' && document.body && harukaSkills.length > 1) {
+          openChooser(harukaSkills.map(id => ({ id, owner })), "Haruka (SP269): Selecciona 1 Skill propia de Haruka de tu deck para enviar al cementerio", (chosenIdx) => {
+            finish(harukaSkills[chosenIdx]);
+          }, () => {
+            finish(harukaSkills[0]);
+          });
           return true;
         }
-        if (cb) cb(false);
-        return false;
+        return finish(harukaSkills[0]);
       }
     },
 
@@ -749,9 +970,9 @@
         return true;
       },
 
-      // Investigación (BBX-SP010): Enviar 2 cartas del tope del deck al cementerio (HOPT)
+      // Investigación (BBX-SP010): Una vez por turno, revela las 5 primeras cartas de tu deck; si una es Investigación, puedes portarla al Personaje.
       'BBX-SP010': (slotIndex, skIndex, owner = 'player', opts = {}, cb = null) => {
-        const { state, mySlots, myDeck, myGrave, tag } = getState(owner);
+        const { state, mySlots, myDeck, tag } = getState(owner);
         const slot = mySlots[slotIndex];
         const globalUsed = state.usedGlobalEffects || [];
         const isUsed = globalUsed.includes('Investigación') || globalUsed.includes('BBX-SP010');
@@ -759,21 +980,25 @@
           if (cb) cb(false);
           return false;
         }
-        const count = Math.min(2, myDeck.length);
-        const sent = [];
-        for (let i = 0; i < count; i++) {
-          const cid = myDeck.shift();
-          myGrave.push(cid);
-          sent.push(getCard(cid)?.nombre || cid);
-          if (typeof root.dispatchGraveTriggers === 'function') {
-            root.dispatchGraveTriggers(cid, owner, { fromZone: 'deck' });
-          }
+        const revealed = myDeck.slice(0, 5);
+        const idx = revealed.indexOf('BBX-SP010');
+        const canEquip = typeof root.canEquipFromZone === 'function' ? root.canEquipFromZone('deck', 'BBX-SP010') : true;   // Katherine, Penumbra...
+        if (!canEquip) {
+          if (cb) cb(false);
+          return false;
         }
         slot.usedSkills = slot.usedSkills || [];
         slot.usedSkills.push('BBX-SP010');
         state.usedGlobalEffects = state.usedGlobalEffects || [];
         state.usedGlobalEffects.push('Investigación');
-        logMsg(`${tag} Activó Investigación (SP010) y envió 2 cartas al cementerio: ${sent.join(', ')}.`, 'var(--accent-cyan)');
+        if (idx !== -1) {
+          myDeck.splice(idx, 1);
+          slot.skills.push('BBX-SP010');
+          shuffle(myDeck);
+          logMsg(`${tag} Activó Investigación (SP010): reveló ${revealed.length} cartas y portó una copia de Investigación.`, 'var(--accent-cyan)');
+        } else {
+          logMsg(`${tag} Activó Investigación (SP010): reveló ${revealed.length} cartas, ninguna era Investigación.`, 'var(--text-muted)');
+        }
         updateView();
         if (cb) cb(true);
         return true;
@@ -838,32 +1063,40 @@
         return true;
       },
 
-      // Preludio (BBX-SP027): Barajar 1 carta del cementerio al mazo
+      // Preludio (BBX-SP027): Puedes mandar esta Skill portada al cementerio, pon 1 carta de tu cementerio en el tope de tu deck.
       'BBX-SP027': (slotIndex, skIndex, owner = 'player', opts = {}, cb = null) => {
         const { mySlots, myGrave, myDeck, tag } = getState(owner);
         const slot = mySlots[slotIndex];
-        if (!slot || myGrave.length === 0) {
+        const bloqueado = typeof root.isPuntoDeControlActive === 'function' && root.isPuntoDeControlActive();   // Punto de control SP198
+        if (!slot || !slot.skills || myGrave.length === 0 || bloqueado) {
           if (cb) cb(false);
           return false;
         }
-        const cardId = (opts && opts.targetId && myGrave.includes(opts.targetId)) ? opts.targetId : myGrave[0];
-        const gIdx = myGrave.indexOf(cardId);
-        myGrave.splice(gIdx, 1);
-        myDeck.push(cardId);
-        shuffle(myDeck);
+        const selfIdx = (typeof skIndex === 'number' && slot.skills[skIndex] === 'BBX-SP027') ? skIndex : slot.skills.indexOf('BBX-SP027');
+        if (selfIdx === -1) {
+          if (cb) cb(false);
+          return false;
+        }
+        // Costo: enviar esta Skill portada al cementerio
+        slot.skills.splice(selfIdx, 1);
+        myGrave.push('BBX-SP027');
+        // Efecto: 1 carta del cementerio al TOPE del deck (la IA prefiere otra carta antes que la propia Preludio)
+        let cardId = (opts && opts.targetId && myGrave.includes(opts.targetId)) ? opts.targetId : myGrave.find(id => id !== 'BBX-SP027');
+        if (!cardId) cardId = 'BBX-SP027';
+        myGrave.splice(myGrave.lastIndexOf(cardId), 1);
+        myDeck.unshift(cardId);
         slot.usedSkills = slot.usedSkills || [];
-        slot.usedSkills.push('BBX-SP027');
-        logMsg(`${tag} Activó Preludio (SP027): Barajó <strong>${getCard(cardId)?.nombre || cardId}</strong> del cementerio al mazo.`, 'var(--accent-cyan)');
+        logMsg(`${tag} Activó Preludio (SP027): puso <strong>${getCard(cardId)?.nombre || cardId}</strong> del cementerio en el tope de su deck.`, 'var(--accent-cyan)');
         updateView();
         if (cb) cb(true);
         return true;
       },
 
-      // Carga destello (BBX-SP033): Requisito 2+ Skills, robar 2 cartas (HOPT)
+      // Carga destello (BBX-SP033): Envía esta Skill portada junto a otra Skill del Personaje y entonces roba 2 cartas (HOPT)
       'BBX-SP033': (slotIndex, skIndex, owner = 'player', opts = {}, cb = null) => {
-        const { state, mySlots, myDeck, myHand, tag } = getState(owner);
+        const { state, mySlots, myDeck, myHand, myGrave, tag } = getState(owner);
         const slot = mySlots[slotIndex];
-        const globalUsed = state.usedGlobalEffects || [];
+        const globalUsed = (owner === 'player' ? state.usedGlobalEffects : state.opponentUsedGlobalEffects) || [];
         const isUsed = globalUsed.includes('Carga destello') || globalUsed.includes('BBX-SP033');
         const drawBlocked = (owner === 'player' ? state.cannotDrawByEffectsThisTurn : state.opponentCannotDrawByEffectsThisTurn) ||
           (typeof root.isDrawBySkillBlocked === 'function' && root.isDrawBySkillBlocked(owner));
@@ -871,17 +1104,45 @@
           if (cb) cb(false);
           return false;
         }
-        const d1 = myDeck.shift();
-        const d2 = myDeck.shift();
-        myHand.push(d1, d2);
-        slot.usedSkills = slot.usedSkills || [];
-        slot.usedSkills.push('BBX-SP033');
-        state.usedGlobalEffects = state.usedGlobalEffects || [];
-        state.usedGlobalEffects.push('Carga destello');
-        logMsg(`${tag} Activó Carga destello (SP033) y robó 2 cartas.`, 'var(--accent-cyan)');
-        updateView();
-        if (cb) cb(true);
-        return true;
+        const selfIdx = (typeof skIndex === 'number' && slot.skills[skIndex] === 'BBX-SP033') ? skIndex : slot.skills.indexOf('BBX-SP033');
+        if (selfIdx === -1) {
+          if (cb) cb(false);
+          return false;
+        }
+        const otherIdxs = [];
+        slot.skills.forEach((id, idx) => { if (idx !== selfIdx) otherIdxs.push(idx); });
+
+        const perform = (otherIdx) => {
+          // Costo (texto oficial): enviar esta Skill portada junto a otra Skill del Personaje al cementerio
+          const hi = Math.max(selfIdx, otherIdx);
+          const lo = Math.min(selfIdx, otherIdx);
+          const sentHi = slot.skills.splice(hi, 1)[0];
+          const sentLo = slot.skills.splice(lo, 1)[0];
+          myGrave.push(sentHi);
+          myGrave.push(sentLo);
+          // Efecto: entonces roba 2 cartas
+          myHand.push(myDeck.shift(), myDeck.shift());
+          const used = owner === 'player'
+            ? (state.usedGlobalEffects = state.usedGlobalEffects || [])
+            : (state.opponentUsedGlobalEffects = state.opponentUsedGlobalEffects || []);
+          used.push('Carga destello');
+          logMsg(`${tag} Activó Carga destello (SP033): envió 2 Skills portadas al cementerio y robó 2 cartas.`, 'var(--accent-cyan)');
+          updateView();
+          if (cb) cb(true);
+          return true;
+        };
+
+        const isAI = state && state.isDuelVsAI && owner === 'opponent';
+        const openChooser = (typeof root.openCardChooserModal === 'function') ? root.openCardChooserModal : (typeof openCardChooserModal === 'function' ? openCardChooserModal : null);
+        if (!isAI && !(opts && opts.autoSelect) && openChooser && typeof document !== 'undefined' && document.body && otherIdxs.length > 1) {
+          openChooser(otherIdxs.map(i => slot.skills[i]), "Carga destello: Selecciona otra Skill equipada para enviar al cementerio", (chosenIdx) => {
+            perform(otherIdxs[chosenIdx]);
+          }, () => {
+            if (cb) cb(false);
+          });
+          return true;
+        }
+        return perform(otherIdxs[0]);
       },
 
       // Ráfaga siniestra (BBX-SP039): Permite hasta 2 ataques este turno (si no está rotado)
@@ -939,8 +1200,12 @@
           }
           logMsg(`${tag} Activó Momento oportuno (SP188): Envió <strong>${getCard(milledId)?.nombre || milledId}</strong> al cementerio desde el deck.`, 'var(--accent-purple)');
 
+          // Efectos de cementerio: Anhelo / Lyna / Fafnirland los bloquean
+          const graveBlockedMill = !!(root.RulesEngine && typeof root.RulesEngine.canActivateFromZone === 'function' &&
+            !root.RulesEngine.canActivateFromZone(milledId, 'grave', owner).allowed);
+
           // Trigger si es Fulgor ofensivo (SP162)
-          if (milledId === 'BBX-SP162') {
+          if (milledId === 'BBX-SP162' && !graveBlockedMill) {
             const fIdx = myGrave.indexOf('BBX-SP162');
             if (fIdx !== -1) {
               myGrave.splice(fIdx, 1);
@@ -950,7 +1215,7 @@
           }
 
           // Trigger si es Energía arcana (SP268)
-          if (milledId === 'BBX-SP268') {
+          if (milledId === 'BBX-SP268' && !graveBlockedMill) {
             const avIdx = myDeck.indexOf('BBX-SP244');
             if (avIdx !== -1) {
               const avCard = myDeck.splice(avIdx, 1)[0];
@@ -961,7 +1226,7 @@
           }
 
           if (typeof root.dispatchGraveTriggers === 'function') {
-            root.dispatchGraveTriggers(milledId, 'deck', owner);
+            root.dispatchGraveTriggers(milledId, owner, { fromZone: 'deck', byEffect: true });
           }
 
           updateView();
@@ -1125,6 +1390,9 @@
       if (['BBX-SP001', 'BBX-SP003', 'BBX-SP024', 'BBX-SP046'].includes(cardId) && drawBlocked) {
         return false;
       }
+      if (cardId === 'BBX-SP046' && typeof root.isVoidOhActive === 'function' && root.isVoidOhActive()) {
+        return false;
+      }
 
       // Requisitos específicos por personaje
       const skillsCount = (slot.skills && slot.skills.length) || 0;
@@ -1147,6 +1415,45 @@
         case 'BBX-SP249': // Marina: Requisito 1+ Skills
           if (skillsCount < 1) return false;
           break;
+        case 'BBX-SP111': // Helica: Req 2+ Skills
+          if (skillsCount < 2 || getState(owner).myDeck.length === 0) return false;
+          break;
+        case 'BBX-SP146': // Helica: necesita cartas en el deck
+        case 'BBX-SP185':
+          if (getState(owner).myDeck.length === 0) return false;
+          break;
+        case 'BBX-SP199': { // Helica Avanzada: Vendaval de cristales en deck o cementerio
+          const st199 = getState(owner);
+          if (!st199.myDeck.includes('BBX-SP102') && !st199.myGrave.includes('BBX-SP102')) return false;
+          break;
+        }
+        case 'BBX-SP091': { // Deida: Req 1+ Skills y una Skill propia de Deida en el cementerio
+          if (skillsCount < 1) return false;
+          const { myGrave: gv, mySlots: ms } = getState(owner);
+          const sl = ms[slotIndex];
+          if (!gv.some(id => isDeidaOwnSkill(id) && !(id === 'BBX-SP104' && sl.skills.includes('BBX-SP104')) && canEquipFromZoneSafe('grave', id))) return false;
+          break;
+        }
+        case 'BBX-SP107': { // Deida Avanzada: Req 3+ Skills y una Skill propia de Deida en deck o cementerio
+          if (skillsCount < 3) return false;
+          const { myGrave: gv2, myDeck: dk2, mySlots: ms2 } = getState(owner);
+          const sl2 = ms2[slotIndex];
+          const okS = (id) => isDeidaOwnSkill(id) && !(id === 'BBX-SP104' && sl2.skills.includes('BBX-SP104'));
+          if (!gv2.some(id => okS(id) && canEquipFromZoneSafe('grave', id)) && !dk2.some(id => okS(id) && canEquipFromZoneSafe('deck', id))) return false;
+          break;
+        }
+        case 'BBX-SP115': { // Deida: Req 10+ Skills y Personajes en el deck del adversario
+          if (skillsCount < 10) return false;
+          const { oppDeck: od } = getState(owner);
+          if (!od.some(id => getCard(id)?.tipo === 'Personaje')) return false;
+          break;
+        }
+        case 'BBX-SP216': { // Deida: Req 2+ Skills y cartas en el deck
+          if (skillsCount < 2) return false;
+          const { myDeck: md } = getState(owner);
+          if (md.length === 0) return false;
+          break;
+        }
         case 'BBX-SP258': // Deida: Requisito 1+ Skills
           if (skillsCount < 1) return false;
           const { myBench: dBench, myDeck: dDeck } = getState(owner);

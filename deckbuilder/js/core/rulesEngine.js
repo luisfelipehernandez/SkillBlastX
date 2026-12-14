@@ -186,7 +186,7 @@ window.RulesEngine = {
   isSkillBannedFromEquip(skillId) {
     if (!skillId || typeof playtestState === 'undefined' || !playtestState.cannotEquipSkillNameThisTurn) return false;
     const c = cardsDatabase[skillId];
-    return c && c.nombre === playtestState.cannotEquipSkillNameThisTurn;
+    return c && playtestState.cannotEquipSkillNameThisTurn.split('||').includes(c.nombre);
   },
 
   isPenumbraActive() {

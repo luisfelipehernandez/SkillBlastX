@@ -1430,7 +1430,41 @@ function opponentDrawCard(sourceType) {
   updatePlaytestView();
   if (sourceType === 'character' || sourceType === 'skill') {
     checkAndTriggerServicioImpecable('opponent', sourceType);
+    checkAndTriggerEishetSP326('opponent', sourceType);
   }
+}
+
+// Regla del creador del juego: una Skill con portador compartido ("Marina o Katherine") es "propia" de CADA uno de
+// esos personajes. Sirve para "Skill propia de X" y para "Skill que no es de X". Admite la carta o su portador.
+function skillBelongsTo(cardOrPortador, characterName) {
+  const portador = (cardOrPortador && typeof cardOrPortador === 'object') ? cardOrPortador.portador : cardOrPortador;
+  if (!portador || !characterName) return false;
+  const esc = String(characterName).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp('(^|[\\s,/])' + esc + '($|[\\s,/])', 'i').test(portador);
+}
+
+// Envía al cementerio una Skill perdida por la REGLA de batalla y deja constancia de la causa.
+// (El interceptor del cementerio actúa 100 ms después y no sabe por qué entró la carta.)
+function pushSkillToGraveByBattle(skillId, owner) {
+  playtestState.battleSentSkills = playtestState.battleSentSkills || { player: [], opponent: [] };
+  playtestState.battleSentSkills[owner].push(skillId);
+  (owner === 'player' ? playtestState.grave : playtestState.opponentGrave).push(skillId);
+}
+
+// ¿Esta Skill llegó al cementerio por la REGLA de batalla? Consume la marca (una por pérdida).
+// También acepta el contexto que manda el motor de la IA ({ reason: 'battle' }).
+function takeBattleSentMark(skillId, owner, argsLike) {
+  if (argsLike) {
+    for (let k = 0; k < argsLike.length; k++) {
+      const a = argsLike[k];
+      if (a && typeof a === 'object' && a.reason === 'battle') return true;
+    }
+  }
+  const marks = playtestState.battleSentSkills && playtestState.battleSentSkills[owner];
+  const idx = marks ? marks.indexOf(skillId) : -1;
+  if (idx === -1) return false;
+  marks.splice(idx, 1);
+  return true;
 }
 
 function attachGraveyardInterceptors() {
@@ -2175,11 +2209,6 @@ function canRemoveSkillByEffect(skillId, isOpponentSlot, reasonOwner, slot = nul
     }
   }
 
-  // Trigger de ¡Reagrupar! por efecto de carta del adversario
-  if (skillId === 'BBX-SP079' && !isOpponentSlot && reasonOwner === 'opponent') {
-    playtestState.reagruparTriggeredThisTurn = true;
-  }
-
   return true;
 }
 
@@ -2253,6 +2282,7 @@ function drawCard(sourceType, isTurnStartDraw = false) {
 
   if (sourceType === 'character' || sourceType === 'skill') {
     checkAndTriggerServicioImpecable('player', sourceType);
+    checkAndTriggerEishetSP326('player', sourceType);
   }
 }
 
@@ -2489,6 +2519,7 @@ function startNewTurn() {
 }
 
 function toggleTurnOwner(isOnlineEndTurn = false) {
+  if (typeof playtestState !== 'undefined' && playtestState) playtestState.battleSentSkills = { player: [], opponent: [] };
   if (playtestState.matchEnded) {
     return;
   }
@@ -2535,6 +2566,11 @@ function toggleTurnOwner(isOnlineEndTurn = false) {
   if (previousOwner === 'player') {
     playtestState.slots.forEach(s => {
       if (s.character && s.skills.includes('BBX-SP068') && s.attacksDeclared >= 3) {
+        // Roba 3 por efecto de Skill: Deida (SP136), Void-oh (SP308, 2 o más) u otro bloqueo de robo lo impiden
+        if (isDrawBySkillBlocked('player', 3) || playtestState.cannotDrawByEffectsThisTurn) {
+          addLog(`[Efecto ¡Rencor!] El robo de 3 cartas por efecto está bloqueado: no se activa.`, 'var(--text-muted)');
+          return;
+        }
         let drawnNames = [];
         for (let i = 0; i < 3; i++) {
           if (playtestState.deck.length > 0) {
@@ -2551,6 +2587,10 @@ function toggleTurnOwner(isOnlineEndTurn = false) {
   } else if (!playtestState.isOnlineMatch) {
     playtestState.opponentSlots.forEach(s => {
       if (s.character && s.skills.includes('BBX-SP068') && s.attacksDeclared >= 3) {
+        if (isDrawBySkillBlocked('opponent', 3) || playtestState.opponentCannotDrawByEffectsThisTurn) {
+          addLog(`[Efecto ¡Rencor!] El robo de 3 cartas del rival por efecto está bloqueado: no se activa.`, 'var(--text-muted)');
+          return;
+        }
         let drawnNames = [];
         for (let i = 0; i < 3; i++) {
           if (playtestState.opponentDeck.length > 0) {
@@ -2576,7 +2616,8 @@ function toggleTurnOwner(isOnlineEndTurn = false) {
     };
 
     const targetableSkills = getAvailableTargetableSkillsForMarina();
-    const canActivateMarina = playtestState.hand.includes('BBX-SP186') && targetableSkills.length > 0;
+    const canActivateMarina = playtestState.hand.includes('BBX-SP186') && targetableSkills.length > 0 &&
+      !(typeof isCharacterHandEffectBlocked === 'function' && isCharacterHandEffectBlocked('player'));
 
     if (canActivateMarina) {
       const items = [
@@ -2750,9 +2791,14 @@ function toggleTurnOwner(isOnlineEndTurn = false) {
   const checkDescansoOrProceed = (nextCallback) => {
     const isNaraChar = id => cardsDatabase[id] && cardsDatabase[id].tipo === 'Personaje' && cardsDatabase[id].nombre.includes("Nara");
 
+    // Descanso es un efecto de Skill desde el cementerio: Secretos de Fafnirland (SP332) lo bloquea
+    if ((playtestState.descansoCountThisTurn || 0) > 0 && window.RulesEngine && typeof window.RulesEngine.isSkillGraveEffectBlocked === 'function' && window.RulesEngine.isSkillGraveEffectBlocked()) {
+      addLog(`[Efecto Descanso] Bloqueado por Secretos de Fafnirland (BBX-SP332): nadie puede usar efectos de Skills desde sus cementerios.`, 'var(--text-muted)');
+      playtestState.descansoCountThisTurn = 0;
+    }
     // Verificar si el jugador tiene activaciones pendientes de Descanso
     if ((playtestState.descansoCountThisTurn || 0) > 0) {
-      const deckNaras = playtestState.deck.map((id, idx) => ({ id, source: 'deck', originalIdx: idx })).filter(item => isNaraChar(item.id));
+      const deckNaras = (typeof isInmovilizarActiveNow === 'function' && isInmovilizarActiveNow()) ? [] : playtestState.deck.map((id, idx) => ({ id, source: 'deck', originalIdx: idx })).filter(item => isNaraChar(item.id));
       const graveNaras = isGraveToHandBlocked() ? [] : playtestState.grave.map((id, idx) => ({ id, source: 'grave', originalIdx: idx })).filter(item => isNaraChar(item.id));
       const totalOptions = [...deckNaras, ...graveNaras];
 
@@ -2788,6 +2834,7 @@ function toggleTurnOwner(isOnlineEndTurn = false) {
 
                 checkAndTriggerInestabilidad('player');
                 updatePlaytestView();
+                if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed('player');   // usó el efecto de una Skill en su cementerio (Resaca SP346 del rival)
                 checkDescansoOrProceed(nextCallback);
               });
             }
@@ -2849,6 +2896,7 @@ function toggleTurnOwner(isOnlineEndTurn = false) {
 
                 checkAndTriggerInestabilidad('opponent');
                 updatePlaytestView();
+                if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed('opponent');   // Resaca SP346 del jugador
                 checkDescansoOrProceed(nextCallback);
               });
             }
@@ -3529,7 +3577,7 @@ function toggleTurnOwner(isOnlineEndTurn = false) {
   };
 
   // Si se disparó ¡Reagrupar! (BBX-SP079) en este turno de Jugador
-  if (previousOwner === 'player' && playtestState.reagruparTriggeredThisTurn) {
+  if (playtestState.reagruparTriggeredThisTurn && (playtestState.reagruparTurnOwner || 'player') === previousOwner) {   // al final del turno en que fue enviada (propio o del adversario)
     const items = [
       {
         text: "✊ Activar ¡Reagrupar! (Añadir 1 Personaje desde tu deck)",
@@ -3647,7 +3695,7 @@ function toggleTurnOwner(isOnlineEndTurn = false) {
     };
 
     const checkOpponentRoySP253OrProceed = () => {
-      const roySkillsInOppDeck = playtestState.opponentDeck.filter(id => cardsDatabase[id] && cardsDatabase[id].tipo === 'Skill' && cardsDatabase[id].portador === 'Roy');
+      const roySkillsInOppDeck = playtestState.opponentDeck.filter(id => cardsDatabase[id] && cardsDatabase[id].tipo === 'Skill' && skillBelongsTo(cardsDatabase[id], 'Roy'));
       const canActivateRoy253 = playtestState.opponentHand.includes('BBX-SP253') && roySkillsInOppDeck.length > 0 && !isCharacterHandEffectBlocked();
 
       if (canActivateRoy253) {
@@ -3665,7 +3713,7 @@ function toggleTurnOwner(isOnlineEndTurn = false) {
               checkAndTriggerRemembranza(discardedId, 'opponent');
               addLog(`[Efecto Roy SP253 Rival] El rival envió a Roy de su mano al cementerio al final de tu turno.`, 'var(--accent-purple)');
 
-              const currentRoySkills = playtestState.opponentDeck.filter(id => cardsDatabase[id] && cardsDatabase[id].tipo === 'Skill' && cardsDatabase[id].portador === 'Roy');
+              const currentRoySkills = playtestState.opponentDeck.filter(id => cardsDatabase[id] && cardsDatabase[id].tipo === 'Skill' && skillBelongsTo(cardsDatabase[id], 'Roy'));
               if (currentRoySkills.length === 0) {
                 addLog(`[Efecto Roy SP253 Rival] No quedan Skills propias de Roy en el deck del rival.`, 'var(--text-muted)');
                 updatePlaytestView();
@@ -3717,7 +3765,7 @@ function toggleTurnOwner(isOnlineEndTurn = false) {
   // Trigger de fin de turno del oponente
   if (previousOwner === 'opponent') {
     const checkNobukoOrProceed = () => {
-      if (playtestState.hand.includes('BBX-SP157') && playtestState.opponentHand.length >= 4) {
+      if (playtestState.hand.includes('BBX-SP157') && playtestState.opponentHand.length >= 4 && !isCharacterHandEffectBlocked()) { // Ahogarse
         const items = [
           {
             text: "⚡ Activar Nobuko (SP157) desde la Mano",
@@ -3780,7 +3828,7 @@ function toggleTurnOwner(isOnlineEndTurn = false) {
     const checkFredlardOrProceed = () => {
       const playerCanDraw = playtestState.deck.length > 0 && !isDrawByCharacterBlocked('player') && !playtestState.cannotDrawByEffectsThisTurn;
       const opponentCanDraw = playtestState.opponentDeck.length > 0 && !isDrawByCharacterBlocked('opponent');
-      const canActivateFredlard = playtestState.hand.includes('BBX-SP166') && playerCanDraw && opponentCanDraw;
+      const canActivateFredlard = playtestState.hand.includes('BBX-SP166') && playerCanDraw && opponentCanDraw && !isCharacterHandEffectBlocked(); // Ahogarse
 
       if (canActivateFredlard) {
         const items = [
@@ -3855,7 +3903,7 @@ function toggleTurnOwner(isOnlineEndTurn = false) {
       });
       const playerCanDraw = playtestState.deck.length >= 2 && !isPlayerDrawBlocked;
       const opponentCanDraw = playtestState.opponentDeck.length >= 1 && !isDrawByCharacterBlocked('opponent');
-      const canActivateNara = playtestState.hand.includes('BBX-SP184') && targetChars.length > 0 && playerCanDraw && opponentCanDraw;
+      const canActivateNara = playtestState.hand.includes('BBX-SP184') && targetChars.length > 0 && playerCanDraw && opponentCanDraw && !isCharacterHandEffectBlocked(); // Ahogarse
 
       if (canActivateNara) {
         const items = [
@@ -3929,7 +3977,7 @@ function toggleTurnOwner(isOnlineEndTurn = false) {
 
                 checkAndTriggerInestabilidad('player');
                 checkAndTriggerInestabilidad('opponent');
-                checkAndTriggerRelampago();
+                checkAndTriggerRelampago('player');   // agregó el jugador: no cuenta
 
                 updatePlaytestView();
                 checkFredlardOrProceed();
@@ -3957,7 +4005,7 @@ function toggleTurnOwner(isOnlineEndTurn = false) {
 
     // Katherine (BBX-SP145)
     const checkKatherineOrProceed = () => {
-      if (playtestState.hand.includes('BBX-SP145')) {
+      if (playtestState.hand.includes('BBX-SP145') && !isCharacterHandEffectBlocked()) {
         const oppHasCharWith5Skills = playtestState.opponentSlots.some(s => s && s.character && s.skills && s.skills.length >= 5);
         if (oppHasCharWith5Skills) {
           const getAvailableTargetableSkills = () => {
@@ -4246,7 +4294,7 @@ function toggleTurnOwner(isOnlineEndTurn = false) {
 
     const checkNobukoSP222OrProceed = () => {
       const hasTropiezoInDeck = playtestState.deck.some(id => id === 'BBX-SP213' || (cardsDatabase[id] && cardsDatabase[id].nombre === '¡Tropiezo!'));
-      const canActivateNobuko222 = playtestState.hand.includes('BBX-SP222') && hasTropiezoInDeck;
+      const canActivateNobuko222 = playtestState.hand.includes('BBX-SP222') && hasTropiezoInDeck && !isCharacterHandEffectBlocked(); // Ahogarse
 
       if (canActivateNobuko222) {
         const items = [
@@ -4355,7 +4403,7 @@ function toggleTurnOwner(isOnlineEndTurn = false) {
 
     const checkRoySP225OrProceed = () => {
       const oppHasCards = playtestState.opponentHand.length > 0;
-      const canActivateRoy225 = playtestState.hand.includes('BBX-SP225') && oppHasCards;
+      const canActivateRoy225 = playtestState.hand.includes('BBX-SP225') && oppHasCards && !isCharacterHandEffectBlocked();   // Ahogarse
 
       if (canActivateRoy225) {
         const items = [
@@ -4449,7 +4497,7 @@ function toggleTurnOwner(isOnlineEndTurn = false) {
                           checkAndTriggerRomperElPiso(milledId);
                           checkAndTriggerReflejo(milledId);
                           checkAndTriggerFulgorOfensivo(milledId);
-                          checkAndTriggerAlBorde(milledId);
+                          /* Al borde solo se activa desde la MANO */ void(milledId);
                           checkAndTriggerEstrategia(milledId);
                           checkAndTriggerHackeo(milledId);
                           checkAndTriggerLlamarada(milledId);
@@ -4509,7 +4557,7 @@ function toggleTurnOwner(isOnlineEndTurn = false) {
     };
 
     const checkRoySP253OrProceed = () => {
-      const roySkillsInDeck = playtestState.deck.filter(id => cardsDatabase[id] && cardsDatabase[id].tipo === 'Skill' && cardsDatabase[id].portador === 'Roy');
+      const roySkillsInDeck = playtestState.deck.filter(id => cardsDatabase[id] && cardsDatabase[id].tipo === 'Skill' && skillBelongsTo(cardsDatabase[id], 'Roy'));
       const canActivateRoy253 = playtestState.hand.includes('BBX-SP253') && roySkillsInDeck.length > 0 && !isCharacterHandEffectBlocked();
 
       if (canActivateRoy253) {
@@ -4546,7 +4594,7 @@ function toggleTurnOwner(isOnlineEndTurn = false) {
 
               updatePlaytestView();
 
-              const currentRoySkills = playtestState.deck.filter(id => cardsDatabase[id] && cardsDatabase[id].tipo === 'Skill' && cardsDatabase[id].portador === 'Roy');
+              const currentRoySkills = playtestState.deck.filter(id => cardsDatabase[id] && cardsDatabase[id].tipo === 'Skill' && skillBelongsTo(cardsDatabase[id], 'Roy'));
               if (currentRoySkills.length === 0) {
                 addLog(`[Efecto Roy SP253] No quedan Skills propias de Roy en tu deck para enviar al cementerio.`, 'var(--text-muted)');
                 checkNobukoSP222OrProceed();
@@ -4571,7 +4619,7 @@ function toggleTurnOwner(isOnlineEndTurn = false) {
                 checkAndTriggerRomperElPiso(chosenSkillId);
                 checkAndTriggerReflejo(chosenSkillId);
                 checkAndTriggerFulgorOfensivo(chosenSkillId);
-                checkAndTriggerAlBorde(chosenSkillId);
+                /* Al borde solo se activa desde la MANO */ void(chosenSkillId);
                 checkAndTriggerFervor(chosenSkillId);
                 checkAndTriggerApunteIgneo(chosenSkillId);
                 checkAndTriggerCrimenNocturno(chosenSkillId);
@@ -4664,7 +4712,7 @@ function toggleTurnOwner(isOnlineEndTurn = false) {
                 checkAndTriggerCargaSorpresa(cardId);
                 checkAndTriggerRomperElPiso(cardId);
                 checkAndTriggerFulgorOfensivo(cardId);
-                checkAndTriggerAlBorde(cardId);
+                /* Al borde solo se activa desde la MANO */ void(cardId);
                 checkAndTriggerFervor(cardId);
                 checkAndTriggerApunteIgneo(cardId);
                 checkAndTriggerCrimenNocturno(cardId);
@@ -5116,29 +5164,20 @@ if (typeof global !== 'undefined') {
 }
 
 function checkNobukoSP189StartTurn(nextCallback) {
-  const nobukoSlotIdx = playtestState.slots.findIndex(s => s.character === 'BBX-SP189');
+  // Cada Nobuko (SP189) en campo es independiente: se ofrece la primera que pueda activarse
+  const nobukoSlotIdx = playtestState.slots.findIndex(s => s.character === 'BBX-SP189' && !s.effectUsed && !isCharacterEffectBlocked('player', s));
   if (nobukoSlotIdx === -1) {
     if (nextCallback) nextCallback();
     else updatePlaytestView();
     return;
   }
   const nobukoSlot = playtestState.slots[nobukoSlotIdx];
-  if (nobukoSlot.effectUsed) {
-    if (nextCallback) nextCallback();
-    else updatePlaytestView();
-    return;
-  }
-  if (isCharacterEffectBlocked('player', nobukoSlot)) {
-    if (nextCallback) nextCallback();
-    else updatePlaytestView();
-    return;
-  }
 
   const items = [
     {
       text: "⚡ Activar Nobuko (SP189): Declarar 1 Skill (No podrá ser portada este turno)",
       action: () => {
-        activateNobukoSP189Declaration(nobukoSlotIdx, nextCallback);
+        activateNobukoSP189Declaration(nobukoSlotIdx, () => checkNobukoSP189StartTurn(nextCallback)); // ofrece la siguiente Nobuko, si hay
       }
     },
     {
@@ -5324,7 +5363,10 @@ function activateNobukoSP189Declaration(nobukoSlotIdx, callback) {
   openSkillDeclarationModal("Nobuko: Selecciona la Skill que no podrá ser portada este turno", (declaredSkill) => {
     const declaredName = declaredSkill.nombre;
 
-    playtestState.cannotEquipSkillNameThisTurn = declaredName;
+    // Varias Nobuko pueden declarar cada una su Skill: los nombres se acumulan separados por '||' hasta fin de turno
+    const prevBans = playtestState.cannotEquipSkillNameThisTurn ? playtestState.cannotEquipSkillNameThisTurn.split('||') : [];
+    if (!prevBans.includes(declaredName)) prevBans.push(declaredName);
+    playtestState.cannotEquipSkillNameThisTurn = prevBans.join('||');
     slot.effectUsed = true;
     addLog(`[Efecto Nobuko SP189] Declaraste <strong>${declaredName}</strong>. Por el resto de este turno, dicha Skill no puede ser portada.`, 'var(--accent-purple)');
     updatePlaytestView();
@@ -6179,14 +6221,14 @@ function isBenchEffectReady(card, bItem, playerSide = 'player') {
   }
   if (card.id === 'BBX-SP105') {
     if (typeof isPuntoDeControlActive === 'function' && isPuntoDeControlActive()) return false;
-    const isKathSkill = id => cardsDatabase[id] && cardsDatabase[id].tipo === 'Skill' && cardsDatabase[id].portador === 'Katherine';
+    const isKathSkill = id => cardsDatabase[id] && cardsDatabase[id].tipo === 'Skill' && skillBelongsTo(cardsDatabase[id], 'Katherine');
     return grave.some(isKathSkill);
   }
   if (card.id === 'BBX-SP126') {
     return deck.length >= 3;
   }
   if (card.id === 'BBX-SP165') {
-    const cannotDraw = isPlayer ? state.cannotDrawByEffectsThisTurn : state.opponentCannotDrawByEffectsThisTurn;
+    const cannotDraw = isDrawByCharacterBlocked(isPlayer ? 'player' : 'opponent', 2);
     if (cannotDraw) return false;
     const hasDeida = slots.some(s => s.character && cardsDatabase[s.character] && cardsDatabase[s.character].nombre.includes("Deida"));
     return hasDeida && deck.length >= 2;
@@ -6876,14 +6918,14 @@ function checkGraveActivableEffects() {
     // 1. Desenfreno (BBX-SP026)
     if (playtestState.grave.includes('BBX-SP026')) {
       const oppHas5SkillsChar = playtestState.opponentSlots.some(s => s.character && s.skills.length >= 5);
-      if (oppHas5SkillsChar) {
+      if (oppHas5SkillsChar && !(typeof isPuntoDeControlActive === 'function' && isPuntoDeControlActive()) && !isDrawBySkillBlocked()) {
         canActivateSomething = true;
       }
     }
 
     // 2. Táctica (BBX-SP040)
     const tacticasGrave = playtestState.grave.filter(id => id === 'BBX-SP040');
-    if (tacticasGrave.length >= 3) {
+    if (tacticasGrave.length >= 3 && !(typeof isPuntoDeControlActive === 'function' && isPuntoDeControlActive()) && !isDrawBySkillBlocked('player', 2)) {
       canActivateSomething = true;
     }
 
@@ -6999,6 +7041,10 @@ function handleDropOnSlot(e, slotIndex) {
           alert("Solo puedes controlar 1 'Próximo destino' en tu campo.");
           return;
         }
+      }
+      if (data.id === 'BBX-SP332' && playtestState.slots.some(s => s && s.character && s.skills && s.skills.includes('BBX-SP332'))) { // Secretos de Fafnirland: solo 1 en tu campo
+        alert("Solo puedes controlar 1 'Secretos de Fafnirland' en tu campo.");
+        return;
       }
       equipSkill(data.id, data.index, slotIndex);
     }
@@ -7418,6 +7464,11 @@ function equipOpponentSkill(cardId, sourceIndex, slotIndex, sourceZone) {
     }
   }
 
+  if (cardId === 'BBX-SP332' && playtestState.opponentSlots.some(s => s && s.character && s.skills && s.skills.includes('BBX-SP332'))) { // Secretos de Fafnirland: solo 1 en su campo
+    alert("El oponente ya controla una copia de 'Secretos de Fafnirland' en su lado del campo.");
+    return;
+  }
+
   if (cardId === 'BBX-SP049') {
     if (slot.skills.includes('BBX-SP049')) {
       alert("El oponente ya tiene equipada una copia de Peligro inminente en este personaje.");
@@ -7750,7 +7801,7 @@ function showOpponentHandCardMenu(e, id, index) {
 
   // Eishet (BBX-SP340) Rival
   if (id === 'BBX-SP340') {
-    const isEishetSkill = cid => cardsDatabase[cid] && cardsDatabase[cid].tipo === 'Skill' && cardsDatabase[cid].portador === 'Eishet';
+    const isEishetSkill = cid => cardsDatabase[cid] && cardsDatabase[cid].tipo === 'Skill' && skillBelongsTo(cardsDatabase[cid], 'Eishet');
     const hasEishetSkillInDeck = playtestState.opponentDeck.some(isEishetSkill);
     const isBlocked = isCharacterHandEffectBlocked();
     const canActivate = isOpponentTurn && hasEishetSkillInDeck && !isBlocked;
@@ -8526,7 +8577,7 @@ function activateOpponentEishetSP340(handIndex) {
 
   const isEishetSkill = id => {
     const c = cardsDatabase[id];
-    return c && c.tipo === 'Skill' && c.portador === 'Eishet';
+    return c && c.tipo === 'Skill' && skillBelongsTo(c, 'Eishet');
   };
 
   const oppCandidateSkills = playtestState.opponentDeck.filter(isEishetSkill);
@@ -8719,7 +8770,7 @@ function showOpponentBenchCardMenu(e, bItem, index) {
 
   if (card.id === 'BBX-SP165') {
     const hasDeida = playtestState.opponentSlots.some(s => s.character && cardsDatabase[s.character] && cardsDatabase[s.character].nombre.includes("Deida"));
-    const cannotDraw = playtestState.opponentCannotDrawByEffectsThisTurn;
+    const cannotDraw = isDrawByCharacterBlocked('opponent', 2);
     const hasDeck = playtestState.opponentDeck.length >= 2;
     const isReady = isOpponentTurn && !bItem.effectUsed && !isBenchEffectBlocked('opponent') && !cannotDraw && hasDeida && hasDeck;
 
@@ -8768,7 +8819,7 @@ function showOpponentBenchCardMenu(e, bItem, index) {
   }
 
   if (card.id === 'BBX-SP105') {
-    const isKathSkill = id => cardsDatabase[id] && cardsDatabase[id].tipo === 'Skill' && cardsDatabase[id].portador === 'Katherine';
+    const isKathSkill = id => cardsDatabase[id] && cardsDatabase[id].tipo === 'Skill' && skillBelongsTo(cardsDatabase[id], 'Katherine');
     const oppGraveKathSkills = playtestState.opponentGrave.filter(isKathSkill);
     items.push({
       text: !isOpponentTurn ? "⚠️ [RIVAL] Katherine (Solo en turno rival)" : "✨ [RIVAL] Activar Katherine (Barajar 1 Skill propia de Katherine del cementerio al deck)",
@@ -9105,8 +9156,8 @@ function activateOpponentHelicaBenchSP165(index) {
     alert(`Los efectos de banca están bloqueados por ${reason}.`);
     return;
   }
-  if (playtestState.opponentCannotDrawByEffectsThisTurn) {
-    alert("El adversario no puede robar más cartas por efectos por el resto de este turno.");
+  if (isDrawByCharacterBlocked('opponent', 2)) {
+    alert("El adversario no puede robar 2 cartas por el efecto de un Personaje ahora: el robo por efecto está bloqueado.");
     return;
   }
   const hasDeida = playtestState.opponentSlots.some(s => s.character && cardsDatabase[s.character] && cardsDatabase[s.character].nombre.includes("Deida"));
@@ -9215,7 +9266,7 @@ function activateOpponentKatherineBenchSP105(index, chosenId = null) {
     return;
   }
 
-  const isKathSkill = id => cardsDatabase[id] && cardsDatabase[id].tipo === 'Skill' && cardsDatabase[id].portador === 'Katherine';
+  const isKathSkill = id => cardsDatabase[id] && cardsDatabase[id].tipo === 'Skill' && skillBelongsTo(cardsDatabase[id], 'Katherine');
   const eligibleSkills = [];
   playtestState.opponentGrave.forEach((id, idx) => {
     if (isKathSkill(id)) eligibleSkills.push({ id, originalIdx: idx });
@@ -9606,12 +9657,6 @@ function declareAttackAgainstTarget(slotIndex, oppSlotIdx) {
     return;
   }
 
-  if (defenderSlot && defenderSlot.character === 'BBX-SP319') {
-    if (typeof checkAndTriggerChiakoSP319AttackTarget === 'function') {
-      checkAndTriggerChiakoSP319AttackTarget('opponent', oppSlotIdx, 'player');
-    }
-  }
-
   // Trigger de Resistir (BBX-SP060) en la mano del oponente
   const resolverDueloDeCombate = () => {
     const executeDamage = () => {
@@ -9678,7 +9723,7 @@ function declareAttackAgainstTarget(slotIndex, oppSlotIdx) {
     }
   };
 
-  checkAndTriggerHelicaBenchSP335('opponent', defenderSlot, () => {
+  checkAndTriggerAttackTargetReactions('opponent', defenderSlot, () => {
     checkAndTriggerAlterarPacto('opponent', defenderSlot, () => {
       checkAndTriggerKatshiHandSP344('opponent', defenderSlot, () => {
         if (typeof checkAndTriggerDobleColisionSP409 === 'function') {
@@ -9719,7 +9764,7 @@ function showOpponentFieldCardMenu(e, slotIndex) {
     ];
 
     const tieneDragoRefugio = slot.skills && slot.skills.includes('BBX-SP122');
-    const oppControlsRyu = playtestState.opponentSlots.some(os => os.character && cardsDatabase[os.character] && cardsDatabase[os.character].nombre.includes("Ryu-chan")) || (playtestState.opponentBench || []).some(ob => cardsDatabase[ob.id] && cardsDatabase[ob.id].nombre.includes("Ryu-chan"));
+    const oppControlsRyu = playtestState.opponentSlots.some(os => os.character && cardsDatabase[os.character] && cardsDatabase[os.character].nombre.includes("Ryu-chan")); // Drago-refugio SP122: "controles" = Campo de Batalla (la banca no cuenta)
     const isProtectedByDragoRefugio = tieneDragoRefugio && oppControlsRyu;
 
     const oppOctagonoSlot = playtestState.opponentSlots.find(s => s && s.character && s.skills && s.skills.includes('BBX-SP229'));
@@ -9916,7 +9961,7 @@ function showOpponentFieldCardMenu(e, slotIndex) {
         canActivateOpp = true;
       }
     } else if (card.id === 'BBX-SP339') { // Roy rival
-      const isNonRoySkill = id => cardsDatabase[id] && cardsDatabase[id].tipo === 'Skill' && cardsDatabase[id].portador !== 'Roy';
+      const isNonRoySkill = id => cardsDatabase[id] && cardsDatabase[id].tipo === 'Skill' && !skillBelongsTo(cardsDatabase[id], 'Roy');
       const hasOppNonRoyInHand = playtestState.opponentHand.some(isNonRoySkill);
       const hasOppNonRoyInDeck = playtestState.opponentDeck.some(isNonRoySkill);
       if (slot.skills && slot.skills.length >= 1 && (hasOppNonRoyInHand || hasOppNonRoyInDeck) && !slot.effectUsed) {
@@ -9944,7 +9989,7 @@ function showOpponentFieldCardMenu(e, slotIndex) {
     } else if (card.id === 'BBX-SP370') { // Eishet rival
       const isEishetSkill = id => {
         const c = cardsDatabase[id];
-        return c && c.tipo === 'Skill' && (c.portador === 'Eishet' || (c.portador && c.portador.includes('Eishet')));
+        return c && c.tipo === 'Skill' && (skillBelongsTo(c, 'Eishet') || (c.portador && c.portador.includes('Eishet')));
       };
       if (playtestState.opponentDeck.some(isEishetSkill) && !slot.effectUsed) {
         canActivateOpp = true;
@@ -10005,6 +10050,8 @@ function showOpponentFieldCardMenu(e, slotIndex) {
 
   const oppCharsCount = playtestState.opponentSlots.filter(s => s.character).length;
   const isOppAttackBlockedByEmblema = isEmblemaFafnirlandActive() && oppCharsCount === 1;
+  // Pradera (SP254): un Personaje jugado desde la mano este turno no puede declarar ataques (se usaba sin declararse: ReferenceError en el menú del rival)
+  const isOppAttackBlockedByPradera = typeof isPraderaActive === 'function' && isPraderaActive() && typeof isCharacterPlayedFromHandThisTurn === 'function' && isCharacterPlayedFromHandThisTurn(slot);
   const isOppFirstTurnAttackBlocked = (playtestState.turnCount || 1) === 1;
   const playerHasCharacters = playtestState.slots.some(s => s && s.character);
   const isOppAttackBlockedByNoTargets = !playerHasCharacters || eligiblePlayerTargets.length === 0;
@@ -10121,6 +10168,22 @@ function showOpponentFieldCardMenu(e, slotIndex) {
                   }
                 }
               ];
+              // El texto permite portarla a "un Personaje que controles": se ofrece también cualquiera de tus otros Personajes
+              playtestState.slots.forEach((otherSlot, otherIdx) => {
+                if (!otherSlot || !otherSlot.character || otherSlot === targetSlot) return;
+                itemsResistir.push({
+                  text: `✊ Activar "Resistir" y portarla a ${cardsDatabase[otherSlot.character].nombre} (Slot ${otherIdx + 1})`,
+                  action: () => {
+                    const idxInHand2 = playtestState.hand.indexOf('BBX-SP060');
+                    if (idxInHand2 === -1) { resolverCombate(); return; }
+                    playtestState.hand.splice(idxInHand2, 1);
+                    otherSlot.skills.push('BBX-SP060');
+                    addLog(`[Efecto Mano] Activaste <strong>Resistir (BBX-SP060)</strong> desde tu mano y se la equipaste a <strong>${cardsDatabase[otherSlot.character].nombre}</strong>.`, 'var(--accent-purple)');
+                    updatePlaytestView();
+                    resolverCombate();
+                  }
+                });
+              });
               const dummyEvent = { clientX: window.innerWidth / 2 - 120, clientY: window.innerHeight / 2 - 80 };
               showContextMenu(dummyEvent, itemsResistir, () => {
                 resolverCombate();
@@ -10130,7 +10193,7 @@ function showOpponentFieldCardMenu(e, slotIndex) {
             }
           };
 
-          checkAndTriggerHelicaBenchSP335('player', targetSlot, () => {
+          checkAndTriggerAttackTargetReactions('player', targetSlot, () => {
             checkAndTriggerAlterarPacto('player', targetSlot, () => {
               checkAndTriggerKatshiHandSP344('player', targetSlot, () => {
                 if (typeof checkAndTriggerDobleColisionSP409 === 'function') {
@@ -10557,7 +10620,7 @@ function showOpponentEquippedSkillMenu(e, slotIndex, skId, skIndex) {
   // BBX-SP307 ¡Big Win Skill! rival
   if (skId === 'BBX-SP307') {
     const oppSlot = playtestState.opponentSlots[slotIndex];
-    const yaUsadoTurno = (oppSlot.usedSkills || []).includes('BBX-SP307');
+    const yaUsadoTurno = (oppSlot.usedSkills || []).includes('BBX-SP307') || (playtestState.opponentUsedGlobalEffects || []).includes('¡Big Win Skill!');
     if (!yaUsadoTurno && !isSkillEffectBlocked(skId, 'opponent', oppSlot)) {
       items.push({
         text: `✨ [RIVAL] Activar ¡Big Win Skill!`,
@@ -10958,6 +11021,21 @@ function showOpponentEquippedSkillMenu(e, slotIndex, skId, skIndex) {
   }
 
   // Corriente de pánico BBX-SP381 (Si el adversario controla 3 Personajes, barajar hasta 3 Skills portadas a su deck)
+  // Explosión BBX-SP318 (rival en VS local): si el adversario tiene 10 o menos cartas en su deck, puedes enviar 3 Skills portadas al cementerio
+  if (skId === 'BBX-SP318') {
+    const oppSlot318 = playtestState.opponentSlots[slotIndex];
+    let totalPortadas318 = 0;
+    playtestState.opponentSlots.forEach(s => { if (s && s.character && s.skills) totalPortadas318 += s.skills.length; });
+    playtestState.slots.forEach(s => { if (s && s.character && s.skills) s.skills.forEach(sk => { if (canRemoveSkillByEffect(sk, false, 'opponent', s, 'grave')) totalPortadas318++; }); });
+    const yaUsado318 = (playtestState.opponentUsedGlobalEffects || []).includes('Explosión') || (oppSlot318.usedSkillIndexes || []).includes(skIndex);
+    if (!yaUsado318 && playtestState.deck.length <= 10 && totalPortadas318 >= 3 && (typeof isSkillEffectBlocked !== 'function' || !isSkillEffectBlocked(skId, 'opponent', oppSlot318))) {
+      items.push({
+        text: `✨ [RIVAL] Activar Explosión (Enviar 3 Skills portadas al cementerio)`,
+        action: () => { executeExplosionSP318('opponent', slotIndex, skIndex); }
+      });
+    }
+  }
+
   if (skId === 'BBX-SP381') {
     const oppSlot = playtestState.opponentSlots[slotIndex];
     const yaUsadoGlobal = (playtestState.opponentUsedGlobalEffects || []).includes("Corriente de pánico") || (playtestState.opponentUsedGlobalEffects || []).includes("BBX-SP381");
@@ -12632,7 +12710,7 @@ function resolveOpponentUltraConexionDeclaration(oppSlot, declaredType) {
     addLog(`[Efecto Ultra conexión BBX-SP282 Rival] La carta en el fondo de tu deck es <strong>${bottomCard.nombre}</strong> (${bottomCard.tipo}).`, 'var(--accent-purple)');
 
     if (bottomCard.tipo === declaredType) {
-      if (isDrawBySkillBlocked('opponent')) {
+      if (isDrawBySkillBlocked('opponent', 2)) { // roba 2: Void-oh SP308 lo impide
         addLog(`[Efecto Ultra conexión BBX-SP282 Rival] ¡El tipo coincidió!, pero el robo de cartas del rival por efectos de Skill está bloqueado.`, 'var(--text-muted)');
         updatePlaytestView();
         return;
@@ -13158,6 +13236,7 @@ function showHandCardMenu(e, cardId, index) {
       const yaControlaOctagono = cardId === 'BBX-SP229' && playtestState.slots.some(s => s.character && s.skills.includes('BBX-SP229'));
       const yaControlaLluvia = cardId === 'BBX-SP362' && playtestState.slots.some(s => s.character && s.skills.includes('BBX-SP362'));
       const yaControlaProximoDestino = cardId === 'BBX-SP406' && playtestState.slots.some(s => s && s.character && s.skills && s.skills.includes('BBX-SP406'));
+      const yaControlaSecretos = cardId === 'BBX-SP332' && playtestState.slots.some(s => s && s.character && s.skills && s.skills.includes('BBX-SP332'));
       
       if (yaControlaInmovilizar) {
         items.push({ text: '⚠️ Límite de ¡Inmovilizar! en campo', disabled: true, action: () => {} });
@@ -13167,6 +13246,8 @@ function showHandCardMenu(e, cardId, index) {
         items.push({ text: '⚠️ Solo 1 "Lluvia de cristal" permitida en campo', disabled: true, action: () => {} });
       } else if (yaControlaProximoDestino) {
         items.push({ text: '⚠️ Solo 1 "Próximo destino" permitido en campo', disabled: true, action: () => {} });
+      } else if (yaControlaSecretos) {
+        items.push({ text: '⚠️ Solo 1 "Secretos de Fafnirland" permitido en campo', disabled: true, action: () => {} });
       } else {
         const hasCharacters = playtestState.slots.some(s => s.character);
         if (hasCharacters) {
@@ -13211,82 +13292,11 @@ function showHandCardMenu(e, cardId, index) {
     }
   }
 
-  // Búsqueda (BBX-SP315)
-  if (card.id === 'BBX-SP315') {
-    const canAct = isPlayerTurn && (typeof canActivateBusquedaSP315 === 'function' ? canActivateBusquedaSP315('player') : true);
-    items.push({
-      text: !isPlayerTurn ? '⚠️ Solo en tu turno (Búsqueda)' : (canAct ? '⚡ Activar Búsqueda (Buscar 1 carta del deck)' : '⚠️ Ya usado este turno (Búsqueda)'),
-      disabled: !canAct,
-      action: () => {
-        if (!isPlayerTurn) return;
-        const cardEl = document.getElementById(`hand-card-${index}`);
-        runActivationAnimation(cardEl, () => {
-          playtestState.hand.splice(index, 1);
-          playtestState.grave.push('BBX-SP315');
-          if (typeof executeBusquedaSP315 === 'function') {
-            executeBusquedaSP315('player', -1, -1, true);
-          }
-        });
-      }
-    });
-  }
+  // Búsqueda (BBX-SP315): es una Skill que se usa PORTADA (menú de la Skill en el campo), no desde la mano.
 
-  // Fundición (BBX-SP323)
-  if (card.id === 'BBX-SP323') {
-    const canAct = isPlayerTurn && (typeof canActivateFundicionSP323 === 'function' ? canActivateFundicionSP323('player') : true);
-    items.push({
-      text: !isPlayerTurn ? '⚠️ Solo en tu turno (Fundición)' : (canAct ? '⚡ Activar Fundición (Millear 5 del rival y buscar Depósito secreto)' : '⚠️ Ya usado en esta partida (Fundición)'),
-      disabled: !canAct,
-      action: () => {
-        if (!isPlayerTurn) return;
-        const cardEl = document.getElementById(`hand-card-${index}`);
-        runActivationAnimation(cardEl, () => {
-          playtestState.hand.splice(index, 1);
-          playtestState.grave.push('BBX-SP323');
-          if (typeof executeFundicionSP323 === 'function') {
-            executeFundicionSP323('player');
-          }
-        });
-      }
-    });
-  }
+  // Fundición (BBX-SP323) y Recalcular (BBX-SP324): son Skills que se usan PORTADAS (menú de la Skill en el campo), no desde la mano.
 
-  // Recalcular (BBX-SP324)
-  if (card.id === 'BBX-SP324') {
-    const canAct = isPlayerTurn && (typeof canActivateRecalcularSP324 === 'function' ? canActivateRecalcularSP324('player') : true);
-    items.push({
-      text: !isPlayerTurn ? '⚠️ Solo en tu turno (Recalcular)' : (canAct ? '⚡ Activar Recalcular (Buscar Cuenta atrás y preparar turno)' : '⚠️ Ya usado en esta partida (Recalcular)'),
-      disabled: !canAct,
-      action: () => {
-        if (!isPlayerTurn) return;
-        const cardEl = document.getElementById(`hand-card-${index}`);
-        runActivationAnimation(cardEl, () => {
-          playtestState.hand.splice(index, 1);
-          playtestState.grave.push('BBX-SP324');
-          if (typeof executeRecalcularSP324 === 'function') {
-            executeRecalcularSP324('player');
-          }
-        });
-      }
-    });
-  }
-
-  // Eishet (BBX-SP326)
-  if (card.id === 'BBX-SP326') {
-    items.push({
-      text: isPlayerTurn ? '⚡ Activar Eishet (Descartar y robar 2 cartas)' : '⚠️ Solo en tu turno (Eishet)',
-      disabled: !isPlayerTurn,
-      action: () => {
-        if (!isPlayerTurn) return;
-        const cardEl = document.getElementById(`hand-card-${index}`);
-        runActivationAnimation(cardEl, () => {
-          if (typeof activateEishetSP326Hand === 'function') {
-            activateEishetSP326Hand('player', index);
-          }
-        });
-      }
-    });
-  }
+  // Eishet (BBX-SP326): es una REACCIÓN (si el adversario roba por efecto); se ofrece desde checkAndTriggerEishetSP326, no desde el menú de la mano.
 
   // Haruka (BBX-SP331)
   if (card.id === 'BBX-SP331') {
@@ -13545,7 +13555,9 @@ function showHandCardMenu(e, cardId, index) {
     if (!isHandBlocked) {
       const controlsCharacters = playtestState.slots.some(s => s.character);
       const benchCharsCount = playtestState.bench.length;
-      const canActivateDescenso = isPlayerTurn && !controlsCharacters && benchCharsCount > 0 && playtestState.deck.length > 0;
+      // El robo es obligatorio ("entonces roba"): si está bloqueado (Deida SP136, Void-oh SP308 con 2+, etc.) no se puede activar
+      const descensoDrawBlocked = isDrawBySkillBlocked('player', benchCharsCount) || playtestState.cannotDrawByEffectsThisTurn;
+      const canActivateDescenso = isPlayerTurn && !controlsCharacters && benchCharsCount > 0 && playtestState.deck.length > 0 && !descensoDrawBlocked;
 
       let label = `✨ Activar Descenso (Robar ${benchCharsCount} carta${benchCharsCount > 1 ? 's' : ''})`;
       if (!isPlayerTurn) {
@@ -13556,6 +13568,8 @@ function showHandCardMenu(e, cardId, index) {
         label = '✨ Activar Descenso (Bloqueado: No tienes Personajes en banca)';
       } else if (playtestState.deck.length === 0) {
         label = '✨ Activar Descenso (Bloqueado: Deck vacío)';
+      } else if (descensoDrawBlocked) {
+        label = '✨ Activar Descenso (Bloqueado: no puedes robar por efecto)';
       }
 
       items.push({
@@ -13608,7 +13622,7 @@ function showHandCardMenu(e, cardId, index) {
     if (!isHandBlocked) {
       const isDeidaChar = (id) => cardsDatabase[id].tipo === 'Personaje' && cardsDatabase[id].nombre.includes("Deida");
       const deidaInDeck = playtestState.deck.filter(isDeidaChar);
-      const canAct = isPlayerTurn && deidaInDeck.length > 0;
+      const canAct = isPlayerTurn && deidaInDeck.length > 0 && !(typeof isInmovilizarActiveNow === 'function' && isInmovilizarActiveNow());
       
       let label = '✨ Activar Despliegue';
       if (!isPlayerTurn) {
@@ -14382,7 +14396,7 @@ function showHandCardMenu(e, cardId, index) {
 
     items.push({
       text: '⚡ Activar Nobuko (Fin de Turno Rival)',
-      disabled: !isOpponentTurn || !oppHas4OrMore,
+      disabled: !isOpponentTurn || !oppHas4OrMore || isCharacterHandEffectBlocked('player'), // Ahogarse
       action: () => {
         const cardEl = document.getElementById(`hand-card-${index}`);
         runActivationAnimation(cardEl, () => {
@@ -14442,7 +14456,7 @@ function showHandCardMenu(e, cardId, index) {
     const isOpponentTurn = playtestState.turnOwner === 'opponent';
     const playerCanDraw = playtestState.deck.length > 0 && !isDrawByCharacterBlocked('player') && !playtestState.cannotDrawByEffectsThisTurn;
     const opponentCanDraw = playtestState.opponentDeck.length > 0 && !isDrawByCharacterBlocked('opponent');
-    const canActivate = isOpponentTurn && playerCanDraw && opponentCanDraw;
+    const canActivate = isOpponentTurn && playerCanDraw && opponentCanDraw && !isCharacterHandEffectBlocked('player'); // Ahogarse
 
     items.push({
       text: '⚡ Activar Fredlard (Ambos roban 1)',
@@ -14497,7 +14511,7 @@ function showHandCardMenu(e, cardId, index) {
     });
     const playerCanDraw = playtestState.deck.length >= 2 && !isPlayerDrawBlocked;
     const opponentCanDraw = playtestState.opponentDeck.length >= 1 && !isDrawByCharacterBlocked('opponent');
-    const canActivate = isOpponentTurn && targetChars.length > 0 && playerCanDraw && opponentCanDraw;
+    const canActivate = isOpponentTurn && targetChars.length > 0 && playerCanDraw && opponentCanDraw && !isCharacterHandEffectBlocked('player'); // Ahogarse
 
     items.push({
       text: '⚡ Activar Nara (Buscar Nobuko/Fredlard y ambos roban 1)',
@@ -14567,7 +14581,7 @@ function showHandCardMenu(e, cardId, index) {
 
             checkAndTriggerInestabilidad('player');
             checkAndTriggerInestabilidad('opponent');
-            checkAndTriggerRelampago();
+            checkAndTriggerRelampago('player');   // agregó el jugador: no cuenta
 
             updatePlaytestView();
           });
@@ -14602,7 +14616,7 @@ function showHandCardMenu(e, cardId, index) {
   // Roy BBX-SP253: Al final del turno de tu adversario, puedes enviar esta carta en tu mano al cementerio y enviar 1 Skill propia de Roy en tu deck al cementerio.
   if (card.id === 'BBX-SP253') {
     const isOpponentTurn = playtestState.turnOwner === 'opponent';
-    const roySkillsInDeck = playtestState.deck.filter(id => cardsDatabase[id] && cardsDatabase[id].tipo === 'Skill' && cardsDatabase[id].portador === 'Roy');
+    const roySkillsInDeck = playtestState.deck.filter(id => cardsDatabase[id] && cardsDatabase[id].tipo === 'Skill' && skillBelongsTo(cardsDatabase[id], 'Roy'));
     const isBlocked = isCharacterHandEffectBlocked();
     const canActivate = isOpponentTurn && roySkillsInDeck.length > 0 && !isBlocked;
 
@@ -14640,7 +14654,7 @@ function showHandCardMenu(e, cardId, index) {
 
           updatePlaytestView();
 
-          const currentRoySkills = playtestState.deck.filter(id => cardsDatabase[id] && cardsDatabase[id].tipo === 'Skill' && cardsDatabase[id].portador === 'Roy');
+          const currentRoySkills = playtestState.deck.filter(id => cardsDatabase[id] && cardsDatabase[id].tipo === 'Skill' && skillBelongsTo(cardsDatabase[id], 'Roy'));
           if (currentRoySkills.length === 0) {
             addLog(`[Efecto Roy SP253] No quedan Skills propias de Roy en tu deck para enviar al cementerio.`, 'var(--text-muted)');
             updatePlaytestView();
@@ -14665,7 +14679,7 @@ function showHandCardMenu(e, cardId, index) {
             checkAndTriggerRomperElPiso(chosenSkillId);
             checkAndTriggerReflejo(chosenSkillId);
             checkAndTriggerFulgorOfensivo(chosenSkillId);
-            checkAndTriggerAlBorde(chosenSkillId);
+            /* Al borde solo se activa desde la MANO */ void(chosenSkillId);
             checkAndTriggerFervor(chosenSkillId);
             checkAndTriggerApunteIgneo(chosenSkillId);
             checkAndTriggerCrimenNocturno(chosenSkillId);
@@ -14751,7 +14765,7 @@ function showHandCardMenu(e, cardId, index) {
         ryuSlots.push({ slot: s, index: idx, name: cardsDatabase[s.character].nombre });
       }
     });
-    const canActivate = isPlayerTurn && ryuSlots.length > 0;
+    const canActivate = isPlayerTurn && ryuSlots.length > 0 && !(typeof isCharacterHandEffectBlocked === 'function' && isCharacterHandEffectBlocked('player')); // Ahogarse
 
     items.push({
       text: '⚡ Activar Nara (Hasta 3 ataques a Ryu-chan)',
@@ -14975,7 +14989,7 @@ function showHandCardMenu(e, cardId, index) {
               notifySkillsRemovedByEffect(2);
             };
 
-            if (playtestState.opponentHand.includes('BBX-SP180')) {
+            if (playtestState.opponentHand.includes('BBX-SP180') && !isCharacterHandEffectBlocked('opponent')) { // Ahogarse
               const itemsRyu = [
                 {
                   text: "🛡️ Activar Ryu-chan (SP180) del rival (Enviar al cementerio en su lugar)",
@@ -15414,7 +15428,7 @@ function showHandCardMenu(e, cardId, index) {
 
   // Eishet (BBX-SP340): Puedes enviar esta carta en tu mano al cementerio, envía 1 Skill propia de Eishet al cementerio desde tu deck, entonces puedes robar 1 carta de tu deck.
   if (card.id === 'BBX-SP340') {
-    const isEishetSkill = id => cardsDatabase[id] && cardsDatabase[id].tipo === 'Skill' && cardsDatabase[id].portador === 'Eishet';
+    const isEishetSkill = id => cardsDatabase[id] && cardsDatabase[id].tipo === 'Skill' && skillBelongsTo(cardsDatabase[id], 'Eishet');
     const hasEishetSkillInDeck = playtestState.deck.some(isEishetSkill);
     const isBlocked = isCharacterHandEffectBlocked();
     const canActivate = isPlayerTurn && hasEishetSkillInDeck && !isBlocked;
@@ -16017,7 +16031,7 @@ function activatePlayerEishetSP340(handIndex) {
 
   const isEishetSkill = id => {
     const c = cardsDatabase[id];
-    return c && c.tipo === 'Skill' && c.portador === 'Eishet';
+    return c && c.tipo === 'Skill' && skillBelongsTo(c, 'Eishet');
   };
 
   const candidateSkills = playtestState.deck.filter(isEishetSkill);
@@ -16300,7 +16314,7 @@ function getAttackMenuItemForSlot(slotIndex) {
   playtestState.opponentSlots.forEach((s, idx) => {
     if (s && s.character) {
       const tieneDragoRefugio = s.skills && s.skills.includes('BBX-SP122');
-      const oppControlsRyu = playtestState.opponentSlots.some(os => os && os.character && cardsDatabase[os.character] && cardsDatabase[os.character].nombre.includes('Ryu-chan')) || (playtestState.opponentBench || []).some(ob => cardsDatabase[ob.id] && cardsDatabase[ob.id].nombre.includes('Ryu-chan'));
+      const oppControlsRyu = playtestState.opponentSlots.some(os => os && os.character && cardsDatabase[os.character] && cardsDatabase[os.character].nombre.includes('Ryu-chan')); // Drago-refugio SP122: "controles" = Campo de Batalla (la banca no cuenta)
       if (tieneDragoRefugio && oppControlsRyu) {
         return;
       }
@@ -16542,7 +16556,7 @@ function showFieldCardMenu(e, slotIndex) {
 
   // Katherine BBX-SP083: Requisito de 2 o más Skills y Skill propia de Katherine en mano o deck
   if (card.id === 'BBX-SP083') {
-    const isSkillPropia = (id) => cardsDatabase[id].tipo === 'Skill' && cardsDatabase[id].portador === 'Katherine';
+    const isSkillPropia = (id) => cardsDatabase[id].tipo === 'Skill' && skillBelongsTo(cardsDatabase[id], 'Katherine');
     const hasSkillInHand = playtestState.hand.some(isSkillPropia);
     const hasSkillInDeck = playtestState.deck.some(isSkillPropia);
     if (!slot.skills || slot.skills.length < 2 || (!hasSkillInHand && !hasSkillInDeck)) {
@@ -16581,7 +16595,7 @@ function showFieldCardMenu(e, slotIndex) {
 
   // Marina BBX-SP096: Requisito de 2 o más Skills, Skill propia de Marina en deck y canEquipFromZone('deck')
   if (card.id === 'BBX-SP096') {
-    const isMarinaSkill = (id) => cardsDatabase[id].tipo === 'Skill' && cardsDatabase[id].portador === 'Marina';
+    const isMarinaSkill = (id) => cardsDatabase[id].tipo === 'Skill' && skillBelongsTo(cardsDatabase[id], 'Marina');
     const hasMarinaSkillInDeck = playtestState.deck.some(isMarinaSkill);
     if (!slot.skills || slot.skills.length < 2 || !hasMarinaSkillInDeck || !canEquipFromZone('deck')) {
       canShowEffectOption = false;
@@ -16650,7 +16664,7 @@ function showFieldCardMenu(e, slotIndex) {
 
   // Roy BBX-SP116: Requisito de 1 o más Skills portadas y deck >= 3
   if (card.id === 'BBX-SP116') {
-    if (!slot.skills || slot.skills.length < 1 || playtestState.deck.length < 3) {
+    if (!slot.skills || slot.skills.length < 1 || playtestState.deck.length < 3 || !canEquipFromZone('deck')) {
       canShowEffectOption = false;
     }
   }
@@ -16984,7 +16998,7 @@ function showFieldCardMenu(e, slotIndex) {
 
   // Roy BBX-SP339: [Requisito: 1 o más Skills] Una vez por turno, puedes enviar al cementerio desde tu mano o deck 1 Skill que no sea propia de Roy
   if (card.id === 'BBX-SP339') {
-    const isNonRoySkill = id => cardsDatabase[id] && cardsDatabase[id].tipo === 'Skill' && cardsDatabase[id].portador !== 'Roy';
+    const isNonRoySkill = id => cardsDatabase[id] && cardsDatabase[id].tipo === 'Skill' && !skillBelongsTo(cardsDatabase[id], 'Roy');
     const hasEligibleInHand = playtestState.hand.some(isNonRoySkill);
     const hasEligibleInDeck = playtestState.deck.some(isNonRoySkill);
     if (!slot.skills || slot.skills.length < 1 || (!hasEligibleInHand && !hasEligibleInDeck)) {
@@ -17018,7 +17032,7 @@ function showFieldCardMenu(e, slotIndex) {
   if (card.id === 'BBX-SP370') {
     const isEishetSkill = id => {
       const c = cardsDatabase[id];
-      return c && c.tipo === 'Skill' && (c.portador === 'Eishet' || (c.portador && c.portador.includes('Eishet')));
+      return c && c.tipo === 'Skill' && (skillBelongsTo(c, 'Eishet') || (c.portador && c.portador.includes('Eishet')));
     };
     if (!playtestState.deck.some(isEishetSkill)) {
       canShowEffectOption = false;
@@ -17085,9 +17099,7 @@ const SKILLS_WITHOUT_FIELD_ACTIVATION = new Set([
   'BBX-SP071', // Ocaso de destrucción: Una vez por turno, puedes seleccionar una Ski
   'BBX-SP072', // Contraofensiva: Si esta carta es enviada al cementerio desde 
   'BBX-SP073', // Ventaja: Si no tienes Personajes en tu banca, puedes e
-  'BBX-SP074', // ¡Hidro impacto!: Una vez por turno, puedes revelar las 3 prime
   'BBX-SP075', // Romper control: Esta Skill portada no puede ser enviada al ce
-  'BBX-SP077', // Complicidad: Una vez por turno, puedes enviar 1 Personaje 
   'BBX-SP078', // ¡Eludir impacto!: Si un personaje Roy fuera a ser destruido por
   'BBX-SP079', // ¡Reagrupar!: Al final del turno en que esta carta fue envi
   'BBX-SP081', // Hackeo: Si esta carta es enviada al cementerio desde 
@@ -17103,8 +17115,6 @@ const SKILLS_WITHOUT_FIELD_ACTIVATION = new Set([
   'BBX-SP103', // Relámpago: Una vez por turno, si tu adversario agrega a 
   'BBX-SP104', // Resguardo sagrado: Esta Skill portada no puede ser enviada al ce
   'BBX-SP106', // Malfuncionamiento: Cuando esta carta es enviada al cementerio de
-  'BBX-SP109', // Golpe certero: Una vez por turno, si controlas 1 Personaje S
-  'BBX-SP110', // Objetivo localizado: Una vez por turno, si controlas 1 Personaje B
   'BBX-SP113', // Rango de delegado: Puedes enviar esta carta en tu mano al cement
   'BBX-SP118', // Confraternidad: Si controlas 2 o más Personajes, puedes recup
   'BBX-SP122', // Drago-refugio: Mientras controles 1 Personaje Ryu-chan, el P
@@ -17119,7 +17129,6 @@ const SKILLS_WITHOUT_FIELD_ACTIVATION = new Set([
   'BBX-SP147', // Represalia: Si esta carta en enviada al cementerio por el
   'BBX-SP151', // Concentrar fuego: Si esta carta es enviada al cementerio desde 
   'BBX-SP152', // Crimen nocturno: Si esta carta es enviada al cementerio, puede
-  'BBX-SP155', // Grato ocaso: Una vez por turno, puedes revelar las primera
   'BBX-SP156', // Almacenamiento fallido: Si esta carta es enviada al cementerio desde 
   'BBX-SP161', // Tarjeta misteriosa: Una vez por turno, si no tienes cartas en tu 
   'BBX-SP162', // Fulgor ofensivo: Si esta carta es enviada al cementerio, puede
@@ -17130,7 +17139,6 @@ const SKILLS_WITHOUT_FIELD_ACTIVATION = new Set([
   'BBX-SP173', // A la cárcel: Una vez por turno, puedes lanzar un dado de 6
   'BBX-SP175', // ¡Ruleta Skill!: Una vez por turno, puedes declarar 1 tipo de 
   'BBX-SP177', // Puerta sagrada: Otras Skills portadas por el Personaje que po
-  'BBX-SP188', // Momento oportuno: Una vez por turno, puedes enviar 1 Skill prop
   'BBX-SP191', // Plan de supervivencia: Si esta carta es enviada al cementerio por un
   'BBX-SP194', // ¡No me rendiré!: Si no controlas Personajes y tienes 2 o menos
   'BBX-SP195', // Liberar estática: Si esta carta es enviada al cementerio, puede
@@ -17155,15 +17163,12 @@ const SKILLS_WITHOUT_FIELD_ACTIVATION = new Set([
   'BBX-SP230', // Mantenimiento: El Personaje con más Skills portadas en el ca
   'BBX-SP231', // ¡Castigo!: Si tu adversario controla 1 Personaje con 5 o
   'BBX-SP234', // ¡Quiebre!: Si esta carta es enviada al cementerio durant
-  'BBX-SP235', // Quemar evidencia: Una vez por turno, puedes enviar 1 carta del 
   'BBX-SP237', // Espejismo: Si el Personaje que porta esta Skill fuera a 
   'BBX-SP238', // Torbellino: Si esta Skill portada es enviada al cementeri
   'BBX-SP239', // Emblema Fafnirland: Ningún jugador puede declarar ataques si cont
   'BBX-SP241', // Descenso: Si no controlas Personajes, puedes enviar est
   'BBX-SP243', // Bienvenida: Cada vez que 1 o más Skills portadas son envi
-  'BBX-SP245', // ¡Drago-impacto arcano!: Una vez por turno, puedes barajar a tu deck 2
   'BBX-SP246', // Descanso: Al final del turno en que esta carta fue envi
-  'BBX-SP247', // Desahogarse: Una vez por turno, puedes enviar al cementeri
   'BBX-SP250', // Corredor sagrado: Una vez por turno, puedes agregar a tu mano 1
   'BBX-SP254', // Pradera: Personajes no pueden declarar ataques el turn
   'BBX-SP256', // Reflejo siniestro: Si esta carta es enviada al cementerio durant
@@ -17185,7 +17190,6 @@ const SKILLS_WITHOUT_FIELD_ACTIVATION = new Set([
   'BBX-SP293', // Desertar: Al final del turno en que esta carta fue envi
   'BBX-SP295', // Guarda siniestra: Si un Personaje Eishet que controles que no p
   'BBX-SP300', // Hora del té: Si esta carta es enviada al cementerio por el
-  'BBX-SP302', // Vacío: Una vez por turno, puedes declarar el nombre 
   'BBX-SP303', // Drago-fulgor: Si esta carta es enviada al cementerio por el
   'BBX-SP304', // Reunión: Si tu adversario controla 3 Personajes, puede
   'BBX-SP305', // ¡Destello sorpresa!: Una vez por turno, puedes barajar al deck Ski
@@ -17194,9 +17198,7 @@ const SKILLS_WITHOUT_FIELD_ACTIVATION = new Set([
   'BBX-SP310', // Holoescudo: Si esta Skill portada es enviada al cementeri
   'BBX-SP313', // Tajo ventada: Si esta Skill portada es enviada al cementeri
   'BBX-SP314', // Encriptar: Puedes enviar 1 Skill propia de Chiako de tu 
-  'BBX-SP318', // Explosión: Si tu adversario tiene 10 o menos cartas en s
   'BBX-SP322', // Ocaso insidioso: Mientras esta carta se encuentre en tu cement
-  'BBX-SP323', // Fundición: Puedes enviar las primeras 5 cartas del tope 
   'BBX-SP325', // Por allá...: Si esta Skill portada es enviada al cementeri
   'BBX-SP329', // Fuego digital: Si esta carta es enviada al cementerio desde 
   'BBX-SP330', // Contratiempo: Una vez por turno, puedes jugar 1 Personaje N
@@ -17209,7 +17211,6 @@ const SKILLS_WITHOUT_FIELD_ACTIVATION = new Set([
   'BBX-SP351', // Nostalgia: Si el total de Skills portadas en el campo de
   'BBX-SP352', // Anhelo: Si esta carta es enviada al cementerio por un
   'BBX-SP353', // Sueño de sirvienta: Puedes barajar a tu deck 1 Personaje Nara o R
-  'BBX-SP354', // Manipulación: Puedes mirar la mano de tu adversario, entonc
   'BBX-SP355', // ¡Inerme!: Si esta carta es enviada al cementerio por el
   'BBX-SP362', // Lluvia de cristal: Duplica la cantidad of Skills enviadas al cem
   'BBX-SP363', // Tarea nocturna: Si esta carta es enviada al cementerio desde 
@@ -17217,8 +17218,6 @@ const SKILLS_WITHOUT_FIELD_ACTIVATION = new Set([
   'BBX-SP371', // Florete: Mientras esta carta se encuentre en el cement
   'BBX-SP372', // Candidez: Si una o más Skills portadas fueran a ser bar
   'BBX-SP375', // Descifrar ruta: Si esta Skill portada is enviada al cementeri
-  'BBX-SP378', // Serenidad: Puedes barajar a tu deck 1 Skill en tu cement
-  'BBX-SP383', // Torbellino siniestro: Puedes enviar esta Skill portada al cementeri
   'BBX-SP385', // Caída oportuna: Si esta carta es enviada al cementerio, puede
   'BBX-SP387', // Barrera: Si 1 Skill portada fuera a ser enviada al cem
   'BBX-SP389', // Mareo: Si esta Skill portada es enviada al cementeri
@@ -17534,7 +17533,7 @@ if (typeof global !== 'undefined') global.SKILLS_WITHOUT_FIELD_ACTIVATION = SKIL
         const hasInDeck = playtestState.deck.some(isExplosion);
         const isGraveBlocked = typeof isGraveToHandBlocked === 'function' && isGraveToHandBlocked();
         const hasInGrave = !isGraveBlocked && playtestState.grave.some(isExplosion);
-        if (yaUsado || yaUsadoGlobal || playtestState.opponentDeck.length < 3 || (!hasInDeck && !hasInGrave) || (typeof isSkillEffectBlocked === 'function' && isSkillEffectBlocked(skillId, 'player', slot))) {
+        if (yaUsado || yaUsadoGlobal || playtestState.opponentDeck.length < 3 || (typeof isConmocionActive === 'function' && isConmocionActive()) || (typeof isSkillEffectBlocked === 'function' && isSkillEffectBlocked(skillId, 'player', slot))) {
           return;
         }
       }
@@ -17723,6 +17722,17 @@ if (typeof global !== 'undefined') global.SKILLS_WITHOUT_FIELD_ACTIVATION = SKIL
       // Si es ¡Invocar! (BBX-SP277)
       if (skillId === 'BBX-SP277') {
         if (playtestState.deck.length < 3 || isSkillEffectBlocked(skillId, 'player', slot)) {
+          return;
+        }
+      }
+
+      // Fundición (BBX-SP323) y Recalcular (BBX-SP324): una vez por partida
+      if (skillId === 'BBX-SP323' || skillId === 'BBX-SP324') {
+        const usadoPartida = (playtestState.usedPerGameEffects || []).includes(skillId);
+        const sinObjetivo = skillId === 'BBX-SP323'
+          ? (playtestState.opponentDeck.length === 0 || isConmocionActive())
+          : !(playtestState.deck.includes('BBX-SP301') || playtestState.grave.includes('BBX-SP301'));
+        if (usadoPartida || sinObjetivo || isSkillEffectBlocked(skillId, 'player', slot)) {
           return;
         }
       }
@@ -18058,8 +18068,8 @@ function showBenchCardMenu(e, bItem, index) {
         benchBtnText = `⚠️ Lyna (No hay Personajes Lyna en tu deck)`;
       } else if (card.id === 'BBX-SP165') {
         const hasDeida = playtestState.slots.some(s => s.character && cardsDatabase[s.character] && cardsDatabase[s.character].nombre.includes("Deida"));
-        if (playtestState.cannotDrawByEffectsThisTurn) {
-          benchBtnText = `⚠️ Helica (Ya no puedes robar más cartas por efectos este turno)`;
+        if (isDrawByCharacterBlocked('player', 2)) {
+          benchBtnText = `⚠️ Helica (El robo por efecto de Personaje está bloqueado)`;
         } else if (!hasDeida) {
           benchBtnText = `⚠️ Helica (Requiere controlar a Deida en el campo)`;
         } else if (playtestState.deck.length < 2) {
@@ -18188,6 +18198,15 @@ function showEquippedSkillMenu(e, slotIndex, skId, skIndex) {
     if (isUsed) canActivate = false;
     const usedSkills = slot.usedSkills || [];
     const yaUsado = isUsed;
+    const yaUsadoIndex = (slot.usedSkillIndexes || []).includes(skIndex);   // las ramas de SP381, SP382... lo usaban sin definirlo (ReferenceError)
+
+    if (skId === 'BBX-SP318') { // Explosión: si el adversario tiene 10 o menos cartas en su deck, puedes enviar 3 Skills portadas al cementerio
+      let totalPortadas = 0;
+      playtestState.slots.forEach(s => { if (s && s.character && s.skills) totalPortadas += s.skills.length; });
+      playtestState.opponentSlots.forEach(s => { if (s && s.character && s.skills) s.skills.forEach(sk => { if (canRemoveSkillByEffect(sk, true, 'player', s, 'grave')) totalPortadas++; }); });
+      const yaUsadoGlobal = (playtestState.usedGlobalEffects || []).includes('Explosión');
+      if (yaUsadoGlobal || playtestState.opponentDeck.length > 10 || totalPortadas < 3 || isSkillEffectBlocked(skId, 'player', slot)) canActivate = false;
+    }
 
     if (skId === 'BBX-SP008') { // ¡Voluntad!
       const cantPersonajes = playtestState.slots.filter(s => s.character).length;
@@ -18312,7 +18331,7 @@ function showEquippedSkillMenu(e, slotIndex, skId, skIndex) {
     }
 
     if (skId === 'BBX-SP118') { // Confraternidad
-      const yaUsadoIndex = (slot.usedSkillIndexes || []).includes(skIndex);
+      const yaUsadoIndex = (slot.usedSkillIndexes || []).includes(skIndex) || (playtestState.usedGlobalEffects || []).includes("Confraternidad");
       const cantPersonajes = playtestState.slots.filter(s => s.character).length;
       const hasSkillInGrave = playtestState.grave.some(id => cardsDatabase[id].tipo === 'Skill');
       if (yaUsadoIndex || cantPersonajes < 2 || !hasSkillInGrave || isGraveToHandBlocked()) {
@@ -18799,7 +18818,7 @@ function showEquippedSkillMenu(e, slotIndex, skId, skIndex) {
       const hasInDeck = playtestState.deck.some(isExplosion);
       const isGraveBlocked = typeof isGraveToHandBlocked === 'function' && isGraveToHandBlocked();
       const hasInGrave = !isGraveBlocked && playtestState.grave.some(isExplosion);
-      if (yaUsado || yaUsadoIndex || yaUsadoGlobal || playtestState.opponentDeck.length < 3 || (!hasInDeck && !hasInGrave) || (typeof isSkillEffectBlocked === 'function' && isSkillEffectBlocked(skId, 'player', slot))) {
+      if (yaUsado || yaUsadoIndex || yaUsadoGlobal || playtestState.opponentDeck.length < 3 || (typeof isConmocionActive === 'function' && isConmocionActive()) || (typeof isSkillEffectBlocked === 'function' && isSkillEffectBlocked(skId, 'player', slot))) {
         canActivate = false;
       }
     }
@@ -19141,7 +19160,7 @@ function showEquippedSkillMenu(e, slotIndex, skId, skIndex) {
 
     // ¡Big Win Skill! (BBX-SP307)
     if (skId === 'BBX-SP307') {
-      const yaUsadoTurno = (slot.usedSkills || []).includes('BBX-SP307');
+      const yaUsadoTurno = (slot.usedSkills || []).includes('BBX-SP307') || (playtestState.usedGlobalEffects || []).includes('¡Big Win Skill!');
       if (yaUsadoTurno || isSkillEffectBlocked(skId, 'player', slot)) {
         canActivate = false;
       }
@@ -19811,6 +19830,10 @@ function invokeCharacter(cardId, handIndex, slotIndex) {
 }
 
 function checkAndTriggerSophiaPlay(slotIndex) {
+  if (!canEquipFromZone('grave')) {   // Katherine SP085: nadie porta Skills desde el cementerio
+    addLog(`[Efecto Sophia] No se puede portar desde el cementerio (Katherine SP085).`, 'var(--text-muted)');
+    return;
+  }
   const copiasEnGrave = playtestState.grave.filter(id => id === 'BBX-SP012');
   if (copiasEnGrave.length < 3) {
     addLog(`[Efecto Sophia] No se puede activar: Se requieren exactamente 3 copias de 'Control del pensar' en tu cementerio (tienes ${copiasEnGrave.length}).`, 'var(--text-muted)');
@@ -19882,6 +19905,10 @@ function checkAndTriggerHarukaPlay() {
 function checkAndTriggerKatshiPlay(slotIndex) {
   const slot = playtestState.slots[slotIndex];
   if (!slot || !slot.character) return;
+  if (!canEquipFromZone('grave')) {   // Katherine SP085: nadie porta Skills desde el cementerio
+    addLog(`[Efecto Katshi] No se puede portar desde el cementerio (Katherine SP085).`, 'var(--text-muted)');
+    return;
+  }
 
   const skillsEnCementerio = playtestState.grave.filter(id => cardsDatabase[id].tipo === 'Skill');
   if (skillsEnCementerio.length === 0) {
@@ -19928,7 +19955,7 @@ function checkAndTriggerRyuChanPlay(slotIndex = 0, owner = 'player', options = {
 
   const deck = isPlayer ? playtestState.deck : playtestState.opponentDeck;
   const cannotDraw = isPlayer ? playtestState.cannotDrawByEffectsThisTurn : playtestState.opponentCannotDrawByEffectsThisTurn;
-  const isBlocked = isDrawByCharacterBlocked(owner);
+  const isBlocked = isDrawByCharacterBlocked(owner) || isVoidOhActive(); // Void-oh SP308: nadie roba 2+ por efectos de cartas en el campo
 
   if (deck.length === 0 || cannotDraw || isBlocked) {
     if (isBlocked) {
@@ -21600,6 +21627,12 @@ function checkAndTriggerDiscordiaSiniestraSP399(cardAdder = 'player', addedCardI
     return;
   }
 
+  // 5b. ¡Inmovilizar! (SP045): nadie agrega cartas de su deck a su mano por efectos de Skills
+  if (isInmovilizarActiveNow()) {
+    if (typeof onDone === 'function') onDone(false);
+    return;
+  }
+
   // 6. Verificar que haya al menos 1 Personaje en el deck del controlador
   const deck = isPlayer ? playtestState.deck : playtestState.opponentDeck;
   const hasCharInDeck = deck && deck.some(id => cardsDatabase[id] && cardsDatabase[id].tipo === 'Personaje');
@@ -21748,6 +21781,12 @@ function activateSenalPerdidaSP400(slotIndex, owner = 'player', testOptions = {}
       alert("El efecto de 'Señal perdida' está inhabilitado o anulado.");
     }
     if (typeof onDone === 'function') onDone(false, { reason: 'blocked' });
+    return;
+  }
+
+  if (typeof isPuntoDeControlActive === 'function' && isPuntoDeControlActive()) {   // Punto de control SP198: nadie regresa cartas del cementerio al deck
+    if (isPlayer && typeof alert === 'function') alert("Punto de control (SP198) impide regresar cartas del cementerio al deck.");
+    if (typeof onDone === 'function') onDone(false, { reason: 'blocked_by_punto_de_control' });
     return;
   }
 
@@ -22385,6 +22424,12 @@ function equipSkill(cardId, handIndex, slotIndex) {
       return;
     }
   }
+
+  // Secretos de Fafnirland (BBX-SP332): solo 1 en tu campo
+  if (cardId === 'BBX-SP332' && playtestState.slots.some(s => s && s.character && s.skills && s.skills.includes('BBX-SP332'))) {
+    alert("Solo puedes controlar 1 \"Secretos de Fafnirland\" en tu campo.");
+    return;
+  }
   
   slot.skills.push(cardId);
   playtestState.hand.splice(handIndex, 1);
@@ -22555,7 +22600,7 @@ function proceedAfterOpponentEishetBenchSP348(slotIndex) {
   if (!slot || !slot.character) return;
   const charCard = cardsDatabase[slot.character];
 
-  const tieneAroEnGraveOpp = playtestState.opponentGrave.includes('BBX-SP279') && !isCardGraveEffectBlocked('opponent', 'BBX-SP279');
+  const tieneAroEnGraveOpp = playtestState.opponentGrave.includes('BBX-SP279') && !isCardGraveEffectBlocked('opponent', 'BBX-SP279') && !isPuntoDeControlActive();   // SP198
   if (charCard.nombre.includes("Eishet") && tieneAroEnGraveOpp) {
     const items = [
       {
@@ -22725,7 +22770,7 @@ function resolveOpponentStandardDestructionBase(slotIndex) {
     if (sIdx !== -1) {
       slot.skills.splice(sIdx, 1);
     }
-    playtestState.opponentGrave.push(skId);
+    pushSkillToGraveByBattle(skId, 'opponent');
     checkAndTriggerConectarSistemaOpponent(skId);
     checkAndTriggerFulgorProminenteOpponent(skId);
     checkAndTriggerTorbellinoOpponent(skId, true);
@@ -22972,7 +23017,7 @@ function resolveOpponentStandardDestructionBase(slotIndex) {
       if (chosenIdx === -1) chosenIdx = 0;
 
       const lostSkillId = slot.skills.splice(chosenIdx, 1)[0];
-      playtestState.opponentGrave.push(lostSkillId);
+      pushSkillToGraveByBattle(lostSkillId, 'opponent');
       checkAndTriggerConectarSistemaOpponent(lostSkillId);
       checkAndTriggerFulgorProminenteOpponent(lostSkillId);
       checkAndTriggerTorbellinoOpponent(lostSkillId, true);
@@ -22993,7 +23038,7 @@ function resolveOpponentStandardDestructionBase(slotIndex) {
       openCardChooserModal(slot.skills.map(id => ({ id, owner: 'opponent' })), "Selecciona la Skill del Oponente a enviar al cementerio", (chosenIdx) => {
         const safeIdx = (typeof chosenIdx === 'number' && chosenIdx >= 0 && chosenIdx < slot.skills.length) ? chosenIdx : 0;
         const lostSkillId = slot.skills.splice(safeIdx, 1)[0];
-        playtestState.opponentGrave.push(lostSkillId);
+        pushSkillToGraveByBattle(lostSkillId, 'opponent');
         checkAndTriggerConectarSistemaOpponent(lostSkillId);
         checkAndTriggerFulgorProminenteOpponent(lostSkillId);
         checkAndTriggerTorbellinoOpponent(lostSkillId, true);
@@ -23144,7 +23189,7 @@ function proceedAfterPlayerGuardaSiniestra(slotIndex) {
   if (!slot || !slot.character) return;
   const charCard = cardsDatabase[slot.character];
 
-  const tieneEludirEnGrave = playtestState.grave.includes('BBX-SP078') && !isCardGraveEffectBlocked('player', 'BBX-SP078');
+  const tieneEludirEnGrave = playtestState.grave.includes('BBX-SP078') && !isCardGraveEffectBlocked('player', 'BBX-SP078') && !isPuntoDeControlActive();   // SP198: nadie regresa cartas del cementerio al deck
   if (charCard.nombre.includes("Roy") && tieneEludirEnGrave) {
     const items = [
       {
@@ -23216,7 +23261,7 @@ function proceedAfterPlayerEishetBenchSP348(slotIndex) {
   if (!slot || !slot.character) return;
   const charCard = cardsDatabase[slot.character];
 
-  const tieneAroEnGrave = playtestState.grave.includes('BBX-SP279') && !isCardGraveEffectBlocked('player', 'BBX-SP279');
+  const tieneAroEnGrave = playtestState.grave.includes('BBX-SP279') && !isCardGraveEffectBlocked('player', 'BBX-SP279') && !isPuntoDeControlActive();   // SP198: nadie regresa cartas del cementerio al deck
   if (charCard.nombre.includes("Eishet") && tieneAroEnGrave) {
     const items = [
       {
@@ -23440,6 +23485,7 @@ function resolveStandardDestructionNoEludirBase(slotIndex) {
       checkAndTriggerFulgorProminentePlayer(target.skillId);
       if (target.skillId === 'BBX-SP079') {
         playtestState.reagruparTriggeredThisTurn = true;
+        playtestState.reagruparTurnOwner = playtestState.turnOwner;
       }
       addLog(`[Efecto Espejismo] Destruiste la Skill <strong>${cardsDatabase[target.skillId].nombre}</strong> de <strong>${target.charName}</strong> en su lugar. <strong>${charCard.nombre}</strong> sobrevivió al combate sin sufrir daño.`, 'var(--accent-purple)');
       updatePlaytestView();
@@ -23461,6 +23507,8 @@ function resolveStandardDestructionNoEludirBase(slotIndex) {
       checkAndTriggerTorbellino(target.skillId, true);
       checkAndTriggerAnheloSP352(target.skillId, 'player');
       checkAndTriggerCorrienteEsmeraldaSP394(target.skillId, 'player');
+      checkAndTriggerPeligroInminente(target.skillId);   // faltaban respecto a la pérdida normal de Skills en batalla
+      checkAndTriggerLynaSP312(target.skillId, 'player');
     };
 
     if (eligibleEspejismoTargets.length === 1) {
@@ -23662,7 +23710,7 @@ function resolveStandardDestructionNoEludirBase(slotIndex) {
         action: () => {
           openCardChooserModal(slot.skills, "Selecciona la Skill a enviar al cementerio", (chosenIdx) => {
             const lostSkillId = slot.skills.splice(chosenIdx, 1)[0];
-            playtestState.grave.push(lostSkillId);
+            pushSkillToGraveByBattle(lostSkillId, 'player');
             checkAndTriggerConectarSistemaPlayer(lostSkillId);
             checkAndTriggerFulgorProminentePlayer(lostSkillId);
             if (lostSkillId === 'BBX-SP079') {
@@ -23691,6 +23739,7 @@ function resolveStandardDestructionNoEludirBase(slotIndex) {
 
             // Trigger de Romper el piso
             checkAndTriggerRomperElPiso(lostSkillId);
+      checkAndTriggerPeligroInminente(lostSkillId);
 
             // Trigger de Presidio incierto
             checkAndTriggerPresidioIncierto(lostSkillId);
@@ -24002,6 +24051,8 @@ if (typeof window !== 'undefined') {
 function checkAndTriggerMarinaHandBattle() {
   if (playtestState.turnOwner !== 'opponent') return;
   if (!playtestState.hand.includes('BBX-SP138')) return;
+  // Ahogarse (SP290): ningún jugador puede usar efectos de Personajes en su mano
+  if (typeof isCharacterHandEffectBlocked === 'function' && isCharacterHandEffectBlocked('player')) return;
 
   const targetableSkills = [];
   playtestState.slots.forEach((s, sIdx) => {
@@ -24289,7 +24340,7 @@ function checkAndTriggerTagero31Play() {
   });
   
   // Buscar en el cementerio
-  playtestState.grave.forEach((id, idx) => {
+  if (!isGraveToHandBlocked()) playtestState.grave.forEach((id, idx) => {
     if (id === 'BBX-SP021') {
       choices.push({ id, from: 'grave', originalIndex: idx });
     }
@@ -24499,11 +24550,12 @@ function loseSingleSkill(slotIndex, skillId) {
   if (idx !== -1) {
     slot.skills.splice(idx, 1);
   }
-  playtestState.grave.push(skillId);
+  pushSkillToGraveByBattle(skillId, 'player');
   checkAndTriggerConectarSistemaPlayer(skillId);
   checkAndTriggerFulgorProminentePlayer(skillId);
   if (skillId === 'BBX-SP079') {
     playtestState.reagruparTriggeredThisTurn = true;
+    playtestState.reagruparTurnOwner = playtestState.turnOwner;
   }
   addLog(`[Batalla] <strong>${charCard.nombre}</strong> sobrevivió perdiendo su única Skill equipada <strong>${cardsDatabase[skillId].nombre}</strong>.`, 'var(--accent-warning)');
   updatePlaytestView();
@@ -24528,6 +24580,7 @@ function loseSingleSkill(slotIndex, skillId) {
 
   // Trigger de Romper el piso
   checkAndTriggerRomperElPiso(skillId);
+  checkAndTriggerPeligroInminente(skillId);
 
   // Trigger de Presidio incierto
   checkAndTriggerPresidioIncierto(skillId);
@@ -24599,6 +24652,12 @@ function checkAndTriggerColgante(skillId, owner = 'player', ctx = {}, testOption
     if (onDone) onDone(false);
     return;
   }
+  // El adversario debe robar 2 por el efecto de una Skill: Deida (SP136) y Void-oh (SP308, 2 o más) lo impiden
+  if (typeof isDrawBySkillBlocked === 'function' && isDrawBySkillBlocked(isPlayer ? 'opponent' : 'player', 2)) {
+    if (typeof addLog === 'function') addLog(`${tag} El adversario no puede robar 2 cartas por el efecto de una Skill ahora: no se activa.`, 'var(--text-muted)');
+    if (onDone) onDone(false);
+    return;
+  }
 
   const executeColgante = () => {
     const oppDraws = Math.min(2, oppDeck.length);
@@ -24642,7 +24701,7 @@ function checkAndTriggerColgante(skillId, owner = 'player', ctx = {}, testOption
     }
   };
 
-  if (!isPlayer || (testOptions && (testOptions.autoSelect !== false || testOptions.chosenMarinaId || testOptions.chosenMarinaIndex !== undefined)) || typeof showContextMenu !== 'function') {
+  if (!isPlayer || (testOptions && (testOptions.autoSelect === true || testOptions.chosenMarinaId || testOptions.chosenMarinaIndex !== undefined)) || typeof showContextMenu !== 'function') {
     executeColgante();
     return;
   }
@@ -24668,6 +24727,10 @@ function checkAndTriggerColgante(skillId, owner = 'player', ctx = {}, testOption
 
 function checkAndTriggerSupportPlan(skillId) {
   if (skillId !== 'BBX-SP014') return;
+  if (isInmovilizarActiveNow()) {   // ¡Inmovilizar! SP045: nadie agrega cartas del deck a la mano por Skills
+    addLog(`[Efecto Plan de apoyo] ¡Inmovilizar! (SP045) impide agregar cartas de tu deck a tu mano.`, 'var(--text-muted)');
+    return;
+  }
 
   // Filtrar en el deck cualquier personaje cuyo nombre contenga "Sophia" o "Bao"
   const targetIdsInDeck = playtestState.deck.filter(id => {
@@ -24712,6 +24775,10 @@ function checkAndTriggerSupportPlan(skillId) {
 
 function checkAndTriggerPlanDeSupervivencia(skillId) {
   if (skillId !== 'BBX-SP191') return;
+  if (isInmovilizarActiveNow()) {   // ¡Inmovilizar! SP045: nadie agrega cartas del deck a la mano por Skills
+    addLog(`[Efecto Plan de supervivencia] ¡Inmovilizar! (SP045) impide agregar cartas de tu deck a tu mano.`, 'var(--text-muted)');
+    return;
+  }
 
   const isKatshiOrSophia = (id) => {
     const c = cardsDatabase[id];
@@ -24814,7 +24881,7 @@ function checkAndTriggerTorbellino(skillId, isEquipped = true) {
           checkAndTriggerRomperElPiso(target.id);
           checkAndTriggerReflejo(target.id);
           checkAndTriggerFulgorOfensivo(target.id);
-          checkAndTriggerAlBorde(target.id);
+          /* Al borde solo se activa desde la MANO */ void(target.id);
           checkAndTriggerEstrategia(target.id);
           checkAndTriggerHackeo(target.id);
           checkAndTriggerLlamarada(target.id);
@@ -24989,8 +25056,14 @@ function checkAndTriggerLiberarEstatica(cardId) {
   showContextMenu(dummyEvent, items);
 }
 
+// ¡Inmovilizar! (SP045): ningún jugador puede agregar cartas de su deck a su mano por efectos de Skills.
+function isInmovilizarActiveNow() {
+  return (playtestState.slots || []).concat(playtestState.opponentSlots || []).some(s => s.character && s.skills.includes('BBX-SP045'));
+}
+
 function checkAndTriggerExplosionTrueno(slotIndex, skillId) {
   if (skillId !== 'BBX-SP021') return;
+  if (playtestState.turnOwner !== 'player') return;   // "Durante tu turno"
 
   const slot = playtestState.slots[slotIndex];
   if (!slot.character) return;
@@ -25088,7 +25161,7 @@ function checkAndTriggerSplash(skillId, owner = 'player', ctx = {}, testOptions 
     if (onDone) onDone(true);
   };
 
-  if (!isPlayer || (testOptions && testOptions.autoSelect !== false) || typeof showContextMenu !== 'function') {
+  if (!isPlayer || (testOptions && testOptions.autoSelect === true) || typeof showContextMenu !== 'function') {
     executeDraw();
     return;
   }
@@ -25140,7 +25213,8 @@ function checkAndTriggerCargaSorpresa(skillId) {
 
   // Encontrar todas las copias de BBX-SP021 (¡Explosión trueno!) en el cementerio
   let count = 0;
-  for (let i = playtestState.grave.length - 1; i >= 0; i--) {
+  const puntoDeControl = isPuntoDeControlActive();   // SP198: nadie regresa cartas del cementerio al deck
+  for (let i = playtestState.grave.length - 1; i >= 0 && !puntoDeControl; i--) {
     if (playtestState.grave[i] === 'BBX-SP021') {
       playtestState.grave.splice(i, 1);
       playtestState.deck.push('BBX-SP021');
@@ -25437,6 +25511,8 @@ function checkAndTriggerReflejo(skillId) {
 }
 
 function checkAndTriggerInestabilidad(searcherOwner) {
+  if (playtestState.turnOwner !== searcherOwner) return;   // "durante el turno de tu adversario"
+
   const defenderOwner = (searcherOwner === 'player') ? 'opponent' : 'player';
 
   if (defenderOwner === 'player') {
@@ -25762,6 +25838,24 @@ function activateSkillFieldEffect(slotIndex, skillId, skIndex) {
 
   if (skillId === 'BBX-SP313') {
     alert('El efecto de "Tajo ventada" (BBX-SP313) se activa automáticamente cuando esta Skill portada es enviada al cementerio por el efecto de una carta.');
+    return;
+  }
+
+  // Búsqueda BBX-SP315: Skill portada, "solo puedes usar este efecto de Búsqueda una vez por turno"
+  if (skillId === 'BBX-SP315') {
+    if (typeof canActivateBusquedaSP315 === 'function' && !canActivateBusquedaSP315('player')) {
+      alert('No puedes activar Búsqueda ahora (ya la usaste este turno, tu deck está vacío o ¡Inmovilizar! está en juego).');
+      return;
+    }
+    slot.usedSkills = slot.usedSkills || [];
+    slot.usedSkills.push('BBX-SP315');
+    if (typeof skIndex === 'number' && skIndex >= 0) {
+      slot.usedSkillIndexes = slot.usedSkillIndexes || [];
+      slot.usedSkillIndexes.push(skIndex);
+    }
+    if (typeof executeBusquedaSP315 === 'function') {
+      executeBusquedaSP315('player', slotIndex, skIndex, false);
+    }
     return;
   }
 
@@ -26774,6 +26868,37 @@ function activateSkillFieldEffect(slotIndex, skillId, skIndex) {
     return;
   }
 
+  // Explosión BBX-SP318: "Si tu adversario tiene 10 o menos cartas en su deck, puedes enviar 3 Skills portadas al cementerio. Solo puedes usar este efecto de Explosión una vez por turno."
+  if (skillId === 'BBX-SP318') {
+    activatePlayerExplosionSP318(slotIndex, skIndex);
+    return;
+  }
+
+  // Fundición BBX-SP323 y Recalcular BBX-SP324: Skills portadas, una vez por partida
+  if (skillId === 'BBX-SP323' || skillId === 'BBX-SP324') {
+    playtestState.usedPerGameEffects = playtestState.usedPerGameEffects || [];
+    if (playtestState.usedPerGameEffects.includes(skillId)) {
+      alert(`Solo puedes usar el efecto de "${cardsDatabase[skillId].nombre}" una vez por partida.`);
+      return;
+    }
+    if (skillId === 'BBX-SP323' && isConmocionActive()) {
+      alert("Conmoción impide enviar 3 o más cartas del deck al cementerio por efectos.");
+      return;
+    }
+    const ok = skillId === 'BBX-SP323' ? executeFundicionSP323('player', true) : executeRecalcularSP324('player');
+    if (!ok) {
+      alert(skillId === 'BBX-SP323' ? "Tu adversario no tiene cartas en su deck." : "No tienes ninguna Skill \"Cuenta atrás\" en tu deck ni en tu cementerio.");
+      return;
+    }
+    slot.usedSkills = slot.usedSkills || [];
+    slot.usedSkills.push(skillId);
+    if (typeof skIndex === 'number' && skIndex >= 0) {
+      slot.usedSkillIndexes = slot.usedSkillIndexes || [];
+      slot.usedSkillIndexes.push(skIndex);
+    }
+    return;
+  }
+
   // Cuenta atrás BBX-SP301
   if (skillId === 'BBX-SP301') {
     activatePlayerCuentaAtras(slotIndex, skIndex);
@@ -27300,7 +27425,7 @@ function activateSkillFieldEffect(slotIndex, skillId, skIndex) {
     revealCardsSequentially(revealedIds, "Revelando Mazo (Efecto ¡Hidro impacto!)", () => {
       const countMarinaSkills = revealedIds.filter(id => {
         const c = cardsDatabase[id];
-        return c.tipo === 'Skill' && c.portador === 'Marina';
+        return c.tipo === 'Skill' && skillBelongsTo(c, 'Marina');
       }).length;
 
       // Barajar el mazo después de revelar las cartas
@@ -27530,9 +27655,13 @@ function activateSkillFieldEffect(slotIndex, skillId, skIndex) {
         addLog(`[Efecto Complicidad] Enviaste a <strong>${cardsDatabase[cardId].nombre}</strong> al cementerio desde tu deck y barajaste tu mazo.`);
       }
 
-      drawCard('skill');
-      drawCard('skill');
-      addLog(`[Efecto Complicidad] Robaste 2 cartas de tu deck.`, 'var(--accent-purple)');
+      if (isVoidOhActive()) {
+        addLog(`[Efecto Complicidad] Void-oh (SP308) impide robar 2 cartas por el efecto de una carta en el campo.`, 'var(--text-muted)');
+      } else {
+        drawCard('skill');
+        drawCard('skill');
+        addLog(`[Efecto Complicidad] Robaste 2 cartas de tu deck.`, 'var(--accent-purple)');
+      }
 
       if (!slot.usedSkillIndexes) slot.usedSkillIndexes = [];
       slot.usedSkillIndexes.push(skIndex);
@@ -27569,7 +27698,9 @@ function activateSkillFieldEffect(slotIndex, skillId, skIndex) {
     addLog(`[Efecto Fanfarroneo] Enviaste las primeras 5 cartas superiores de tu deck al cementerio: ${discardedCardNames.join(', ')}.`, 'var(--accent-purple)');
 
     const explosionTruenoPushed = [];
-    for (let i = playtestState.grave.length - 1; i >= 0; i--) {
+    const recuperarBloqueado = isGraveToHandBlocked();   // Haruka SP251: nadie recupera cartas del cementerio a la mano
+    if (recuperarBloqueado) addLog(`[Efecto Fanfarroneo] Enviaste las cartas, pero no puedes recuperar del cementerio a tu mano (Haruka SP251).`, 'var(--text-muted)');
+    for (let i = playtestState.grave.length - 1; i >= 0 && !recuperarBloqueado; i--) {
       if (playtestState.grave[i] === 'BBX-SP021') {
         const pulledId = playtestState.grave.splice(i, 1)[0];
         playtestState.hand.push(pulledId);
@@ -27945,6 +28076,10 @@ function activateSkillFieldEffect(slotIndex, skillId, skIndex) {
       return;
     }
 
+    if (typeof isInmovilizarActiveNow === 'function' && isInmovilizarActiveNow()) {   // ¡Inmovilizar! SP045: nadie agrega del deck por efectos de Skills
+      alert("¡Inmovilizar! (SP045) impide agregar cartas de tu deck a tu mano por efectos de Skills.");
+      return;
+    }
     const bibliotecasInDeck = [];
     playtestState.deck.forEach((id, idx) => {
       if (id === 'BBX-SP117') {
@@ -27985,6 +28120,10 @@ function activateSkillFieldEffect(slotIndex, skillId, skIndex) {
 
   // Confraternidad BBX-SP118 (Una vez por turno, si controlas 2+ personajes, recuperar 1 Skill del cementerio)
   if (skillId === 'BBX-SP118') {
+    if ((playtestState.usedGlobalEffects || []).includes("Confraternidad")) {
+      alert("El efecto de 'Confraternidad' solo puede ser usado una vez por turno.");
+      return;
+    }
     if (isGraveToHandBlocked()) {
       alert("No puedes recuperar cartas del cementerio a tu mano debido al efecto continuo de Haruka (SP251).");
       return;
@@ -28020,6 +28159,8 @@ function activateSkillFieldEffect(slotIndex, skillId, skIndex) {
 
       if (!slot.usedSkillIndexes) slot.usedSkillIndexes = [];
       slot.usedSkillIndexes.push(skIndex);
+      if (!playtestState.usedGlobalEffects) playtestState.usedGlobalEffects = [];
+      playtestState.usedGlobalEffects.push("Confraternidad");
       slot.usedSkills.push(skillId);
       updatePlaytestView();
     });
@@ -28065,23 +28206,8 @@ function activateSkillFieldEffect(slotIndex, skillId, skIndex) {
       return;
     }
 
-    openCardChooserModal(playtestState.hand, "¡Drago-impacto!: Selecciona 1 carta de tu mano para regresar al deck", (handIdx) => {
-      const returnedId = playtestState.hand.splice(handIdx, 1)[0];
-      playtestState.deck.push(returnedId);
-      shuffleArray(playtestState.deck);
-      addLog(`[Efecto ¡Drago-impacto!] Regresaste <strong>${cardsDatabase[returnedId].nombre}</strong> de tu mano al deck y lo barajaste.`, 'var(--accent-purple)');
-      updatePlaytestView();
-
-      const currentTargetableSkills = getEquippedSkills();
-      if (currentTargetableSkills.length < 2) {
-        addLog(`[Efecto ¡Drago-impacto!] Error: Ya no quedan suficientes Habilidades para destruir en el campo.`, 'var(--text-muted)');
-        if (!slot.usedSkillIndexes) slot.usedSkillIndexes = [];
-        slot.usedSkillIndexes.push(skIndex);
-        slot.usedSkills.push(skillId);
-        updatePlaytestView();
-        return;
-      }
-
+    // Primero se validan TODAS las condiciones y se eligen las 2 Skills; el costo (barajar 1 carta de la mano) solo se paga al resolver.
+    const currentTargetableSkills = targetableSkills;
       const chooserTargets = currentTargetableSkills.map(item => {
         return {
           id: item.id,
@@ -28090,14 +28216,20 @@ function activateSkillFieldEffect(slotIndex, skillId, skIndex) {
         };
       });
 
-      setTimeout(() => {
-        openUpToMultiCardChooserModal(chooserTargets, "¡Drago-impacto!: Selecciona exactamente 2 Skills portadas para enviar al cementerio", 2, (chosenIndices) => {
+      openUpToMultiCardChooserModal(chooserTargets, "¡Drago-impacto!: Selecciona exactamente 2 Skills portadas para enviar al cementerio", 2, (chosenIndices) => {
           if (chosenIndices.length !== 2) {
             alert("Debes seleccionar exactamente 2 Habilidades portadas.");
             return;
           }
 
           const chosenSkills = chosenIndices.map(idx => currentTargetableSkills[idx]);
+          openCardChooserModal(playtestState.hand, "¡Drago-impacto!: Selecciona 1 carta de tu mano para regresar al deck", (handIdx) => {
+          const returnedId = playtestState.hand.splice(handIdx, 1)[0];
+          playtestState.deck.push(returnedId);
+          shuffleArray(playtestState.deck);
+          addLog(`[Efecto ¡Drago-impacto!] Regresaste <strong>${cardsDatabase[returnedId].nombre}</strong> de tu mano al deck y lo barajaste.`, 'var(--accent-purple)');
+          updatePlaytestView();
+
           const playerRemovals = chosenSkills.filter(x => x.owner === 'player').sort((a, b) => b.skIdx - a.skIdx);
           const opponentRemovals = chosenSkills.filter(x => x.owner === 'opponent').sort((a, b) => b.skIdx - a.skIdx);
 
@@ -28158,9 +28290,8 @@ function activateSkillFieldEffect(slotIndex, skillId, skIndex) {
           } else {
             handleOpponentCheck();
           }
+          });
         });
-      }, 300);
-    });
     return;
   }
 
@@ -28355,13 +28486,17 @@ function activateSkillFieldEffect(slotIndex, skillId, skIndex) {
 
   // Acrecentar poder BBX-SP133 (Una vez por turno global: equipar 1 Skill "Acrecentar poder" del deck a este personaje)
   if (skillId === 'BBX-SP133') {
+    if ((playtestState.usedGlobalEffects || []).includes("Acrecentar poder")) {
+      alert("El efecto de 'Acrecentar poder' solo puede ser usado una vez por turno.");
+      return;
+    }
     const idxInDeck = playtestState.deck.indexOf('BBX-SP133');
     if (idxInDeck === -1) {
       alert("No quedan más copias de 'Acrecentar poder' en tu deck.");
       return;
     }
 
-    if (!canEquipFromZone('deck')) {
+    if (!canEquipFromZone('deck', 'BBX-SP133')) {
       alert("No puedes equipar Habilidades de tu deck debido al efecto continuo de Katherine (SP085).");
       return;
     }
@@ -28379,6 +28514,14 @@ function activateSkillFieldEffect(slotIndex, skillId, skIndex) {
 
   // Descifrar historia BBX-SP137 (Costo: enviar esta Skill al cementerio. Portar 1 Skill propia de Nara o Ryu-chan a un personaje desde el deck)
   if (skillId === 'BBX-SP137') {
+    if (playtestState.slots.filter(s => s.character).length < 2) {
+      alert("No cumples el requisito: Debes controlar 2 o más Personajes en tu Campo de Batalla.");
+      return;
+    }
+    if ((playtestState.usedGlobalEffects || []).includes("Descifrar historia")) {
+      alert("El efecto de 'Descifrar historia' solo puede ser usado una vez por turno.");
+      return;
+    }
     const isNaraOrRyuSkill = id => cardsDatabase[id].tipo === 'Skill' && cardsDatabase[id].portador && (cardsDatabase[id].portador.includes('Nara') || cardsDatabase[id].portador.includes('Ryu-chan'));
     const eligibleSkills = playtestState.deck.filter(isNaraOrRyuSkill);
     
@@ -28471,8 +28614,8 @@ function activateSkillFieldEffect(slotIndex, skillId, skIndex) {
       alert("El efecto de 'Primer movimiento' solo puede ser usado 1 vez por partida.");
       return;
     }
-    if (isDrawBySkillBlocked()) {
-      alert("El robo por efectos de Skill está bloqueado por el efecto continuo de Deida (SP136).");
+    if (isDrawBySkillBlocked('player', 3)) {   // roba 3: Deida SP136 y Void-oh SP308 (2 o más) lo impiden
+      alert("El robo de 3 cartas por efectos de Skill está bloqueado (Deida SP136 o Void-oh SP308).");
       return;
     }
 
@@ -28559,7 +28702,7 @@ function activateSkillFieldEffect(slotIndex, skillId, skIndex) {
     const milledCards = [];
     for (let i = 0; i < 3; i++) {
       if (playtestState.deck.length > 0) {
-        const topId = playtestState.deck.shift();
+        const topId = playtestState.deck[0];   // sendFromDeckToGrave ya lo saca del deck (con shift() quitaba OTRA copia igual)
         sendFromDeckToGrave(topId);
         milledCards.push(`<strong>${cardsDatabase[topId].nombre}</strong>`);
       }
@@ -29426,7 +29569,7 @@ function activateSkillFieldEffect(slotIndex, skillId, skIndex) {
       };
 
       // Si el rival tiene a Ryu-chan (SP180) en mano, se le da la opción de proteger
-      if (playtestState.opponentHand.includes('BBX-SP180')) {
+      if (playtestState.opponentHand.includes('BBX-SP180') && !isCharacterHandEffectBlocked('opponent')) { // Ahogarse
         const itemsRyu = [
           {
             text: "🛡️ Activar Ryu-chan (SP180) del rival (Enviar al cementerio en su lugar)",
@@ -29520,7 +29663,7 @@ function activateSkillFieldEffect(slotIndex, skillId, skIndex) {
 
       // Triggers por envío al cementerio desde el deck
       checkAndTriggerContraofensiva(chosenSkillId);
-      checkAndTriggerAlBorde(chosenSkillId);
+      /* Al borde solo se activa desde la MANO */ void(chosenSkillId);
       checkAndTriggerReflejo(chosenSkillId);
       checkAndTriggerEstrategia(chosenSkillId);
       checkAndTriggerHackeo(chosenSkillId);
@@ -29534,6 +29677,7 @@ function activateSkillFieldEffect(slotIndex, skillId, skIndex) {
       checkAndTriggerAlmacenamientoFallido(chosenSkillId, 'deck');
       checkAndTriggerKatshi159(chosenSkillId);
       checkAndTriggerFulgorOfensivo(chosenSkillId);
+      checkAndTriggerDragoFulgor(chosenSkillId, 'player');
       checkAndTriggerEspiralDigital(chosenSkillId, 'deck');
       checkAndTriggerBolaDeFuego(chosenSkillId, 'deck');
 
@@ -30192,7 +30336,7 @@ function activateSkillFieldEffect(slotIndex, skillId, skIndex) {
           finishExecution();
         };
 
-        if (playtestState.opponentHand.includes('BBX-SP180')) {
+        if (playtestState.opponentHand.includes('BBX-SP180') && !isCharacterHandEffectBlocked('opponent')) { // Ahogarse
           const itemsRyu = [
             {
               text: "🛡️ Activar Ryu-chan (SP180) del rival (Enviar al cementerio en su lugar)",
@@ -31330,6 +31474,7 @@ function activateSkillFieldEffect(slotIndex, skillId, skIndex) {
   if (skillId === 'BBX-SP004') {
     slot.maxAttacks = 2; // Regla de fijación no acumulable
     addLog(`[Efecto Ataque Destello] El límite de ataques de <strong>${charCard.nombre}</strong> se ha fijado en hasta 2 ataques para este turno.`, 'var(--accent-purple)');
+    if (typeof skIndex === 'number' && skIndex >= 0) { slot.usedSkillIndexes = slot.usedSkillIndexes || []; slot.usedSkillIndexes.push(skIndex); }
     slot.usedSkills.push(skillId);
     updatePlaytestView();
   }
@@ -31372,6 +31517,10 @@ function activateSkillFieldEffect(slotIndex, skillId, skIndex) {
 
     if (playtestState.deck.length === 0) {
       alert("Tu mazo está vacío, no puedes revelar cartas.");
+      return;
+    }
+    if (!canEquipFromZone('deck', 'BBX-SP010')) {   // Katherine SP085, Penumbra SP334...
+      alert("Un efecto en juego impide portar Skills desde tu deck.");
       return;
     }
 
@@ -31574,6 +31723,10 @@ function activateSkillFieldEffect(slotIndex, skillId, skIndex) {
     const cargasEnDeck = playtestState.deck.filter(id => id === 'BBX-SP032');
     if (cargasEnDeck.length === 0) {
       alert("No quedan copias de '¡Carga!' en tu deck.");
+      return;
+    }
+    if (!canEquipFromZone('deck', 'BBX-SP032')) {   // Katherine SP085, Penumbra SP334, Contrato...
+      alert("Un efecto en juego impide portar Skills desde tu deck.");
       return;
     }
 
@@ -31857,7 +32010,7 @@ function resolvePlayerUltraConexionDeclaration(slotIndex, declaredType) {
     addLog(`[Efecto Ultra conexión BBX-SP282] La carta en el fondo del deck rival es <strong>${bottomCard.nombre}</strong> (${bottomCard.tipo}).`, 'var(--accent-purple)');
 
     if (bottomCard.tipo === declaredType) {
-      if (isDrawBySkillBlocked('player') || playtestState.cannotDrawByEffectsThisTurn) {
+      if (isDrawBySkillBlocked('player', 2) || playtestState.cannotDrawByEffectsThisTurn) { // roba 2: Void-oh SP308 lo impide
         addLog(`[Efecto Ultra conexión BBX-SP282] ¡El tipo coincidió!, pero el robo de cartas por efectos de Skill está bloqueado.`, 'var(--text-muted)');
         updatePlaytestView();
         return;
@@ -32121,8 +32274,77 @@ function resolvePlayerCircuitoVerdeDeclaration(slotIndex, declaredType) {
 // BBX-SP297 ¡Sistema alerta!
 function hasAllThreeCircuitsInGrave(owner = 'player') {
   const grave = owner === 'opponent' ? playtestState.opponentGrave : playtestState.grave;
-  const circuits = ['Circuito rojo', 'Circuito azul', 'Circuito verde'];
-  return circuits.every(name => grave.some(id => cardsDatabase[id] && (cardsDatabase[id].nombre === name || id === 'BBX-SP287' || id === 'BBX-SP288' || id === 'BBX-SP289')));
+  // Cada Circuito debe estar presente (por nombre o por ID): rojo SP287, azul SP288 y verde SP289
+  const circuits = [['Circuito rojo', 'BBX-SP287'], ['Circuito azul', 'BBX-SP288'], ['Circuito verde', 'BBX-SP289']];
+  return circuits.every(([name, cid]) => grave.some(id => id === cid || (cardsDatabase[id] && cardsDatabase[id].nombre === name)));
+}
+
+function activatePlayerExplosionSP318(slotIndex, skIndex) {
+  executeExplosionSP318('player', slotIndex, skIndex);
+}
+
+// Explosión BBX-SP318 para cualquiera de los dos lados (jugador, rival en VS local o IA).
+function executeExplosionSP318(activatorOwner = 'player', slotIndex, skIndex, opts = {}) {
+  const isPlayer = activatorOwner === 'player';
+  const mySlots = isPlayer ? playtestState.slots : playtestState.opponentSlots;
+  const otherSlots = isPlayer ? playtestState.opponentSlots : playtestState.slots;
+  const myGrave = isPlayer ? playtestState.grave : playtestState.opponentGrave;
+  const otherGrave = isPlayer ? playtestState.opponentGrave : playtestState.grave;
+  const otherDeck = isPlayer ? playtestState.opponentDeck : playtestState.deck;
+  const otherOwner = isPlayer ? 'opponent' : 'player';
+  const slot = mySlots[slotIndex];
+  if (!slot || !slot.character) return;
+  const usedKey = isPlayer ? 'usedGlobalEffects' : 'opponentUsedGlobalEffects';
+  playtestState[usedKey] = playtestState[usedKey] || [];
+  const warn = (msg) => { if (isPlayer || !playtestState.isDuelVsAI) alert(msg); else addLog(`[Rival - Efecto Explosión BBX-SP318] ${msg}`, 'var(--text-muted)'); };
+  if (playtestState[usedKey].includes('Explosión')) { warn("Solo puedes usar el efecto de 'Explosión' una vez por turno."); return; }
+  if (otherDeck.length > 10) { warn("El adversario tiene más de 10 cartas en su deck."); return; }
+  const cands = [];
+  mySlots.forEach((s, si) => { if (s && s.character && s.skills) s.skills.forEach((id, ki) => cands.push({ side: 'mine', si, ki, id })); });
+  otherSlots.forEach((s, si) => {
+    if (s && s.character && s.skills) s.skills.forEach((id, ki) => { if (canRemoveSkillByEffect(id, isPlayer, activatorOwner, s, 'grave')) cands.push({ side: 'other', si, ki, id }); });
+  });
+  if (cands.length < 3) { warn("No hay 3 Skills portadas que puedan ser enviadas al cementerio."); return; }
+  const finish = (chosen) => {
+    const resolveSend = () => {
+      playtestState[usedKey].push('Explosión');
+      slot.usedSkillIndexes = slot.usedSkillIndexes || [];
+      slot.usedSkillIndexes.push(skIndex);
+      const ordered = chosen.slice().sort((a, b) => (a.side === b.side && a.si === b.si) ? b.ki - a.ki : 0);
+      const sent = [];
+      ordered.forEach(c => {
+        const sl = c.side === 'mine' ? mySlots[c.si] : otherSlots[c.si];
+        const gv = c.side === 'mine' ? myGrave : otherGrave;
+        if (!sl || !sl.skills || sl.skills[c.ki] !== c.id) return;
+        const removed = sl.skills.splice(c.ki, 1)[0];
+        gv.push(removed);
+        sent.push({ id: removed, ownerOfSlot: c.side === 'mine' ? activatorOwner : otherOwner });
+      });
+      addLog(`[Efecto Explosión BBX-SP318${isPlayer ? '' : ' Rival'}] Se enviaron al cementerio ${sent.length} Skills portadas: ${sent.map(x => `<strong>${cardsDatabase[x.id].nombre}</strong> (${x.ownerOfSlot === 'player' ? 'tuya' : 'del rival'})`).join(', ')}.`, 'var(--accent-purple)');
+      sent.forEach(x => {
+        if (typeof checkAndTriggerSupportPlan === 'function') checkAndTriggerSupportPlan(x.id);
+        if (typeof onEquippedSkillSentToGraveByEffect === 'function') onEquippedSkillSentToGraveByEffect(x.id, x.ownerOfSlot, activatorOwner);
+      });
+      updatePlaytestView();
+    };
+    const otherCount = chosen.filter(c => c.side === 'other').length;
+    if (otherCount > 0 && typeof checkAndProtectSendSkillsToGrave === 'function') {
+      checkAndProtectSendSkillsToGrave(otherOwner, () => { /* protegió sus Skills: el efecto se cancela */ }, resolveSend, otherCount, {});
+    } else {
+      resolveSend();
+    }
+  };
+  // La IA elige sola: prefiere Skills del adversario y completa con las propias
+  if (playtestState.isDuelVsAI && !isPlayer || opts.auto) {
+    const pick = cands.filter(c => c.side === 'other').concat(cands.filter(c => c.side === 'mine' && !(c.si === slotIndex && c.ki === skIndex))).slice(0, 3);
+    if (pick.length < 3) cands.filter(c => c.side === 'mine' && c.si === slotIndex && c.ki === skIndex).forEach(c => { if (pick.length < 3) pick.push(c); });
+    finish(pick);
+    return;
+  }
+  openUpToMultiCardChooserModal(cands.map(c => ({ id: c.id, owner: c.side === 'mine' ? activatorOwner : otherOwner })), "Explosión: selecciona exactamente 3 Skills portadas para enviar al cementerio", 3, (idxs) => {
+    if (!idxs || idxs.length !== 3) { alert("Debes seleccionar exactamente 3 Skills portadas."); return; }
+    finish(idxs.map(i => cands[i]));
+  });
 }
 
 function activatePlayerSistemaAlerta(slotIndex, skIndex) {
@@ -32399,7 +32621,8 @@ function activatePlayerCuentaAtras(slotIndex, skIndex) {
   playtestState.cuentaAtrasList.push({
     turnsElapsed: 0,
     targetTurns: 10,
-    activator: 'player'
+    activator: 'player',
+    activatedTurn: playtestState.turnCount || 1
   });
 
   addLog(`[Efecto Cuenta atrás BBX-SP301] ¡Activaste <strong>Cuenta atrás</strong>! (1 vez por partida). Al final de cada turno el contador avanzará 1 paso. Al finalizar el turno 10, tu adversario deberá mandar a su banca 1 Personaje desde su mano, deck, cementerio o campo.`, 'var(--accent-purple)');
@@ -32435,7 +32658,8 @@ function activateOpponentCuentaAtras(slotIndex, skIndex) {
   playtestState.cuentaAtrasList.push({
     turnsElapsed: 0,
     targetTurns: 10,
-    activator: 'opponent'
+    activator: 'opponent',
+    activatedTurn: playtestState.turnCount || 1
   });
 
   addLog(`[Efecto Cuenta atrás BBX-SP301 Rival] El rival activó <strong>Cuenta atrás</strong> (1 vez por partida). Al finalizar el turno 10, deberás mandar a tu banca 1 Personaje desde tu mano, deck, cementerio o campo.`, 'var(--accent-purple)');
@@ -32658,6 +32882,8 @@ function checkCuentaAtrasOrProceed(nextCallback) {
     if (!playtestState.isOnlineMatch || cd.lastIncrementedTurn !== currentTurn) {
       cd.turnsElapsed = (cd.turnsElapsed || 0) + 1;
       cd.lastIncrementedTurn = currentTurn;
+      // Recalcular (SP324): adelanta el contador de turnos al final del turno en que se activó
+      if (cd.pendingAdvance) { cd.turnsElapsed += cd.pendingAdvance; cd.pendingAdvance = 0; }
     }
     if (cd.turnsElapsed >= (cd.targetTurns || 10)) {
       if (playtestState.isOnlineMatch && cd.activator === 'player') {
@@ -32703,7 +32929,7 @@ function checkRoy339OrProceed(nextCallback) {
     playtestState.pendingRoy339SearchPlayer--;
     const isRoyTarget = id => {
       const c = cardsDatabase[id];
-      return c && ((c.tipo === 'Personaje' && c.nombre.includes("Roy")) || (c.tipo === 'Skill' && c.portador === 'Roy'));
+      return c && ((c.tipo === 'Personaje' && c.nombre.includes("Roy")) || (c.tipo === 'Skill' && skillBelongsTo(c, 'Roy')));
     };
     const eligibleCards = playtestState.deck.filter(isRoyTarget);
 
@@ -32736,7 +32962,7 @@ function checkRoy339OrProceed(nextCallback) {
     playtestState.pendingRoy339SearchOpponent--;
     const isRoyTarget = id => {
       const c = cardsDatabase[id];
-      return c && ((c.tipo === 'Personaje' && c.nombre.includes("Roy")) || (c.tipo === 'Skill' && c.portador === 'Roy'));
+      return c && ((c.tipo === 'Personaje' && c.nombre.includes("Roy")) || (c.tipo === 'Skill' && skillBelongsTo(c, 'Roy')));
     };
     const oppEligibleCards = playtestState.opponentDeck.filter(isRoyTarget);
 
@@ -32892,7 +33118,10 @@ function activatePlayerVacio(slotIndex, skIndex) {
           }
         });
 
-        if (matchingInDeck.length === 0) {
+        if (isInmovilizarActiveNow()) {
+          addLog(`[Efecto Vacío BBX-SP302] ¡Inmovilizar! (SP045) impide agregar cartas de tu deck a tu mano.`, 'var(--text-muted)');
+          updatePlaytestView();
+        } else if (matchingInDeck.length === 0) {
           addLog(`[Efecto Vacío BBX-SP302] No tienes ninguna copia de <strong>${declaredName}</strong> en tu deck para agregar a tu mano.`, 'var(--text-muted)');
           updatePlaytestView();
         } else {
@@ -33537,8 +33766,9 @@ function activatePlayerBigWinSkill(slotIndex, skIndex) {
   if (!slot || !slot.character) return;
   slot.usedSkills = slot.usedSkills || [];
   slot.usedSkillIndexes = slot.usedSkillIndexes || [];
-  if (slot.usedSkills.includes('BBX-SP307') || slot.usedSkillIndexes.includes(skIndex)) {
-    alert("Ya has usado el efecto de ¡Big Win Skill! en esta copia este turno.");
+  playtestState.usedGlobalEffects = playtestState.usedGlobalEffects || [];
+  if (slot.usedSkills.includes('BBX-SP307') || slot.usedSkillIndexes.includes(skIndex) || playtestState.usedGlobalEffects.includes('¡Big Win Skill!')) {
+    alert("Solo puedes usar el efecto de ¡Big Win Skill! una vez por turno (cuenta cualquier copia).");
     return;
   }
   if (isSkillEffectBlocked('BBX-SP307', 'player', slot)) {
@@ -33547,6 +33777,7 @@ function activatePlayerBigWinSkill(slotIndex, skIndex) {
   }
 
   slot.usedSkills.push('BBX-SP307');
+  playtestState.usedGlobalEffects.push('¡Big Win Skill!');
   if (typeof skIndex === 'number' && skIndex >= 0) {
     slot.usedSkillIndexes.push(skIndex);
   }
@@ -33586,8 +33817,9 @@ function activateOpponentBigWinSkill(slotIndex, skIndex) {
   if (!oppSlot || !oppSlot.character) return;
   oppSlot.usedSkills = oppSlot.usedSkills || [];
   oppSlot.usedSkillIndexes = oppSlot.usedSkillIndexes || [];
-  if (oppSlot.usedSkills.includes('BBX-SP307') || oppSlot.usedSkillIndexes.includes(skIndex)) {
-    alert("El rival ya ha usado el efecto de ¡Big Win Skill! en esta copia este turno.");
+  playtestState.opponentUsedGlobalEffects = playtestState.opponentUsedGlobalEffects || [];
+  if (oppSlot.usedSkills.includes('BBX-SP307') || oppSlot.usedSkillIndexes.includes(skIndex) || playtestState.opponentUsedGlobalEffects.includes('¡Big Win Skill!')) {
+    alert("El rival ya ha usado el efecto de ¡Big Win Skill! este turno (cuenta cualquier copia).");
     return;
   }
   if (isSkillEffectBlocked('BBX-SP307', 'opponent', oppSlot)) {
@@ -33596,6 +33828,7 @@ function activateOpponentBigWinSkill(slotIndex, skIndex) {
   }
 
   oppSlot.usedSkills.push('BBX-SP307');
+  playtestState.opponentUsedGlobalEffects.push('¡Big Win Skill!');
   if (typeof skIndex === 'number' && skIndex >= 0) {
     oppSlot.usedSkillIndexes.push(skIndex);
   }
@@ -33640,8 +33873,13 @@ function sendFromDeckToGrave(cardId, reasonOwner = 'player') {
   // 2. Empujar al cementerio
   playtestState.grave.push(cardId);
 
+  // Los efectos "si es enviada al cementerio desde tu deck" son efectos de cementerio (Anhelo, Lyna,
+  // Secretos de Fafnirland...). Solo se consulta para las cartas que tienen ese efecto.
+  const graveEffectsBlocked = ['BBX-SP006', 'BBX-SP038', 'BBX-SP047', 'BBX-SP050', 'BBX-SP106'].includes(cardId) &&
+    isGraveEffectBlockedForCard('player', cardId);
+
   // 2.5 Trigger de Malfuncionamiento BBX-SP106
-  if (cardId === 'BBX-SP106' && reasonOwner === 'opponent') {
+  if (cardId === 'BBX-SP106' && reasonOwner === 'opponent' && !graveEffectsBlocked) {
     if (isPuntoDeControlActive()) {
       addLog(`[Punto de control] Efecto de "Malfuncionamiento" bloqueado: Ningún jugador puede regresar cartas del cementerio al deck.`, 'var(--text-muted)');
       return;
@@ -33682,7 +33920,7 @@ function sendFromDeckToGrave(cardId, reasonOwner = 'player') {
   }
   
   // 3. Si la carta es "¡Boom!" (BBX-SP006), activar efecto Trigger
-  if (cardId === 'BBX-SP006') {
+  if (cardId === 'BBX-SP006' && !graveEffectsBlocked) {
     const items = [
       {
         text: "💥 No activar efecto de ¡Boom!",
@@ -33710,7 +33948,7 @@ function sendFromDeckToGrave(cardId, reasonOwner = 'player') {
   }
 
   // 4. Si la carta es "Cambio de fuego" (BBX-SP038), activar efecto Trigger
-  if (cardId === 'BBX-SP038') {
+  if (cardId === 'BBX-SP038' && !graveEffectsBlocked) {
     if (isDrawBySkillBlocked('player')) {
       addLog(`[Efecto Cambio de fuego] Se envió al cementerio, pero no puedes robar cartas por efecto de Skill (Deida SP136 o Nara BBX-SP252).`, 'var(--text-muted)');
     } else if (playtestState.deck.length < 2) {
@@ -33739,24 +33977,22 @@ function sendFromDeckToGrave(cardId, reasonOwner = 'player') {
   }
 
   // 5. Si la carta es "Re-calentar" (BBX-SP047), activar efecto Trigger (buscar Roy en deck o cementerio)
-  if (cardId === 'BBX-SP047') {
+  if (cardId === 'BBX-SP047' && !graveEffectsBlocked) {
     const isInmovilizarActive = playtestState.slots.some(s => s.character && s.skills.includes('BBX-SP045')) || 
                                  playtestState.opponentSlots.some(s => s.character && s.skills.includes('BBX-SP045'));
-    if (isInmovilizarActive) {
-      addLog(`[Efecto Re-calentar] No se puede activar: Bloqueado por el efecto de <strong>¡Inmovilizar!</strong> en el campo.`, 'var(--text-muted)');
-    } else {
+    {
       const targets = [];
       
-      // Buscar en mazo
-      playtestState.deck.forEach((id, idx) => {
+      // Buscar en mazo (¡Inmovilizar! SP045: nadie agrega cartas de su deck a la mano por efectos de Skills)
+      if (!isInmovilizarActive) playtestState.deck.forEach((id, idx) => {
         const c = cardsDatabase[id];
         if (c.tipo === 'Personaje' && c.nombre.includes("Roy")) {
           targets.push({ id: id, from: 'deck', realIdx: idx });
         }
       });
 
-      // Buscar en cementerio
-      playtestState.grave.forEach((id, idx) => {
+      // Buscar en cementerio (Haruka SP251: nadie recupera cartas del cementerio a la mano)
+      if (!isGraveToHandBlocked()) playtestState.grave.forEach((id, idx) => {
         const c = cardsDatabase[id];
         if (c.tipo === 'Personaje' && c.nombre.includes("Roy")) {
           targets.push({ id: id, from: 'grave', realIdx: idx });
@@ -33806,11 +34042,10 @@ function sendFromDeckToGrave(cardId, reasonOwner = 'player') {
     }
   }
 
-  // 6. Si la carta es "Maniobra de fuego" (BBX-SP050), activar efecto Trigger (portar 1 Skill propia de Roy desde cementerio a un Personaje Roy)
-  if (cardId === 'BBX-SP050') {
+  // 6. "Maniobra de fuego" (BBX-SP050): "Si esta carta es enviada al cementerio desde tu deck, puedes portarla (ESTA carta) a un
+  //    Personaje de Roy en tu campo y si lo haces envía las 3 primeras cartas del tope de tu deck al cementerio. Una vez por turno."
+  if (cardId === 'BBX-SP050' && !graveEffectsBlocked) {
     const isRoyChar = id => cardsDatabase[id]?.tipo === 'Personaje' && cardsDatabase[id]?.nombre?.includes('Roy');
-    const isRoySkill = id => cardsDatabase[id]?.tipo === 'Skill' && cardsDatabase[id]?.portador && cardsDatabase[id].portador.includes('Roy') && (!isSkillBannedFromEquip(id));
-
     const eligibleSlots = [];
     playtestState.slots.forEach((s, idx) => {
       if (s.character && isRoyChar(s.character)) {
@@ -33818,57 +34053,47 @@ function sendFromDeckToGrave(cardId, reasonOwner = 'player') {
       }
     });
 
-    const roySkillsInGrave = playtestState.grave.filter(isRoySkill);
-
-    if (!canEquipFromZone('grave')) {
+    if ((playtestState.usedGlobalEffects || []).includes('Maniobra de fuego')) {
+      addLog(`[Efecto Maniobra de fuego] Ya usaste este efecto en este turno.`, 'var(--text-muted)');
+    } else if (!canEquipFromZone('grave')) {
       addLog(`[Efecto Maniobra de fuego] No se puede portar desde el cementerio debido a una restricción activa (ej. Katherine SP085).`, 'var(--text-muted)');
+    } else if (isSkillBannedFromEquip('BBX-SP050')) {
+      addLog(`[Efecto Maniobra de fuego] No se puede portar esta Skill (restricción activa).`, 'var(--text-muted)');
     } else if (eligibleSlots.length === 0) {
-      addLog(`[Efecto Maniobra de fuego] No controlas ningún Personaje Roy en tu campo para portar una Skill.`, 'var(--text-muted)');
-    } else if (roySkillsInGrave.length === 0) {
-      addLog(`[Efecto Maniobra de fuego] No hay Skills propias de Roy en tu cementerio para portar.`, 'var(--text-muted)');
+      addLog(`[Efecto Maniobra de fuego] No controlas ningún Personaje Roy en tu campo para portar la Skill.`, 'var(--text-muted)');
     } else {
+      const equipAndMill = (targetSlotIdx) => {
+        const gIdx = playtestState.grave.lastIndexOf('BBX-SP050');
+        if (gIdx === -1) { updatePlaytestView(); return; }
+        playtestState.grave.splice(gIdx, 1);
+        const targetSlot = playtestState.slots[targetSlotIdx];
+        targetSlot.skills.push('BBX-SP050');
+        if (!playtestState.usedGlobalEffects) playtestState.usedGlobalEffects = [];
+        playtestState.usedGlobalEffects.push('Maniobra de fuego');
+        addLog(`[Efecto Maniobra de fuego] Portaste <strong>Maniobra de fuego</strong> a <strong>${cardsDatabase[targetSlot.character].nombre}</strong> (Slot ${targetSlotIdx + 1}) desde tu cementerio.`, 'var(--accent-purple)');
+        if (typeof checkAndTriggerInestabilidad === 'function') checkAndTriggerInestabilidad('player');
+
+        // "y si lo haces": envía las 3 primeras cartas del tope del deck (Conmoción lo impide)
+        if (isConmocionActive()) {
+          addLog(`[Efecto Maniobra de fuego] Conmoción impide enviar 3 cartas del deck al cementerio.`, 'var(--text-muted)');
+        } else {
+          const milled = [];
+          for (let i = 0; i < 3 && playtestState.deck.length > 0; i++) {
+            const topId = playtestState.deck[0];   // sendFromDeckToGrave ya lo saca del deck
+            sendFromDeckToGrave(topId);
+            milled.push(`<strong>${cardsDatabase[topId].nombre}</strong>`);
+          }
+          addLog(`[Efecto Maniobra de fuego] Enviaste las primeras cartas de tu deck al cementerio: ${milled.join(', ') || 'ninguna'}.`, 'var(--accent-purple)');
+        }
+        updatePlaytestView();
+      };
+
       const items = [
         {
-          text: "💥 No activar efecto de Maniobra de fuego",
+          text: "✊ Activar Maniobra de fuego (portarla a un Personaje Roy y enviar 3 cartas del deck al cementerio)",
           action: () => {
-            updatePlaytestView();
-          }
-        },
-        {
-          text: "✊ Activar Maniobra de fuego (Portar 1 Skill propia de Roy desde tu cementerio)",
-          action: () => {
-            const proceedEquip = (targetSlotIdx) => {
-              const freshSkills = playtestState.grave.filter(isRoySkill);
-              if (freshSkills.length === 0) {
-                addLog(`[Efecto Maniobra de fuego] Ya no quedan Skills propias de Roy en tu cementerio.`, 'var(--text-muted)');
-                updatePlaytestView();
-                return;
-              }
-
-              const applySkillToRoy = (chosenSkillId) => {
-                const gIdx = playtestState.grave.lastIndexOf(chosenSkillId);
-                if (gIdx !== -1) {
-                  playtestState.grave.splice(gIdx, 1);
-                }
-                const targetSlot = playtestState.slots[targetSlotIdx];
-                targetSlot.skills.push(chosenSkillId);
-                addLog(`[Efecto Maniobra de fuego] Portaste <strong>${cardsDatabase[chosenSkillId].nombre}</strong> desde tu cementerio a <strong>${cardsDatabase[targetSlot.character].nombre}</strong> (Slot ${targetSlotIdx + 1}).`, 'var(--accent-purple)');
-                if (typeof checkAndTriggerInestabilidad === 'function') checkAndTriggerInestabilidad('player');
-                updatePlaytestView();
-              };
-
-              if (freshSkills.length === 1) {
-                applySkillToRoy(freshSkills[0]);
-              } else {
-                const chooserTargets = freshSkills.map(id => ({ id, owner: 'player' }));
-                openCardChooserModal(chooserTargets, "Maniobra de fuego: Selecciona 1 Skill propia de Roy en tu cementerio para portar", (chosenSkillIdx) => {
-                  applySkillToRoy(freshSkills[chosenSkillIdx]);
-                });
-              }
-            };
-
             if (eligibleSlots.length === 1) {
-              proceedEquip(eligibleSlots[0].slotIndex);
+              equipAndMill(eligibleSlots[0].slotIndex);
             } else {
               const royChooserTargets = eligibleSlots.map(item => ({
                 id: item.characterId,
@@ -33876,13 +34101,16 @@ function sendFromDeckToGrave(cardId, reasonOwner = 'player') {
                 text: `${item.name} (Slot ${item.slotIndex + 1})`
               }));
               openCardChooserModal(royChooserTargets, "Maniobra de fuego: Selecciona al Personaje Roy al que portarás la Skill", (chosenRoyIdx) => {
-                proceedEquip(eligibleSlots[chosenRoyIdx].slotIndex);
+                equipAndMill(eligibleSlots[chosenRoyIdx].slotIndex);
               });
             }
           }
+        },
+        {
+          text: "💥 No activar efecto de Maniobra de fuego",
+          action: () => { updatePlaytestView(); }
         }
       ];
-
       const dummyEvent = { clientX: window.innerWidth / 2 - 120, clientY: window.innerHeight / 2 - 80 };
       showContextMenu(dummyEvent, items);
     }
@@ -33991,36 +34219,6 @@ function checkAndTriggerContraofensiva(cardId) {
 
   const dummyEvent = { clientX: window.innerWidth / 2 - 120, clientY: window.innerHeight / 2 - 80 };
   showContextMenu(dummyEvent, items);
-
-  // Trigger Fervor BBX-SP140
-  checkAndTriggerFervor(cardId);
-
-  // Trigger Apunte igneo BBX-SP144
-  checkAndTriggerApunteIgneo(cardId);
-
-  // Trigger Represalia BBX-SP147
-  if (reasonOwner === 'opponent') {
-    checkAndTriggerRepresalia(cardId, true);
-  }
-
-  // Trigger Concentrar fuego BBX-SP151
-  checkAndTriggerConcentrarFuego(cardId);
-
-  // Trigger Crimen nocturno BBX-SP152
-  checkAndTriggerCrimenNocturno(cardId);
-
-  // Trigger Almacenamiento fallido BBX-SP156
-  checkAndTriggerAlmacenamientoFallido(cardId, 'deck');
-
-  // Trigger Katshi BBX-SP159
-  checkAndTriggerKatshi159(cardId);
-
-  // Trigger Fulgor ofensivo BBX-SP162
-  checkAndTriggerFulgorOfensivo(cardId);
-
-  // Trigger Espiral digital BBX-SP170
-  checkAndTriggerEspiralDigital(cardId, 'deck');
-  checkAndTriggerBolaDeFuego(cardId, 'deck');
 }
 
 
@@ -34094,8 +34292,8 @@ function activateBenchEffect(index) {
       alert(`Los efectos de banca están bloqueados por ${reason}.`);
       return;
     }
-    if (playtestState.cannotDrawByEffectsThisTurn) {
-      alert("No puedes robar más cartas por efectos por el resto de este turno.");
+    if (isDrawByCharacterBlocked('player', 2)) { // ya robaste por efecto este turno, Helica SP135, Nara SP252 o Void-oh SP308
+      alert("No puedes robar 2 cartas por el efecto de un Personaje ahora: el robo por efecto está bloqueado.");
       return;
     }
     const hasDeida = playtestState.slots.some(s => s.character && cardsDatabase[s.character] && cardsDatabase[s.character].nombre.includes("Deida"));
@@ -34157,7 +34355,7 @@ function activateBenchEffect(index) {
       bItem.effectUsed = true;
       addLog(`[Efecto Ryu-chan SP183] Añadiste a <strong>${cardsDatabase[chosenId].nombre}</strong> de tu deck a tu mano y barajaste el mazo.`, 'var(--accent-purple)');
 
-      checkAndTriggerRelampago();
+      checkAndTriggerRelampago('player');   // agregó el jugador: no cuenta
       checkAndTriggerInestabilidad('player');
       updatePlaytestView();
     });
@@ -34235,7 +34433,7 @@ function activateBenchEffect(index) {
       alert("Efecto bloqueado por Punto de control: Ningún jugador puede regresar cartas del cementerio al deck.");
       return;
     }
-    const isKatherineSkill = (id) => cardsDatabase[id].tipo === 'Skill' && cardsDatabase[id].portador === 'Katherine';
+    const isKatherineSkill = (id) => cardsDatabase[id].tipo === 'Skill' && skillBelongsTo(cardsDatabase[id], 'Katherine');
     const eligibleSkills = [];
     playtestState.grave.forEach((id, idx) => {
       if (isKatherineSkill(id)) {
@@ -34432,6 +34630,10 @@ function activateBenchEffect(index) {
       alert("Los efectos de banca están bloqueados por Aislamiento (SP128).");
       return;
     }
+    if (isPuntoDeControlActive()) {
+      alert("Punto de control (SP198): ningún jugador puede regresar cartas del cementerio al deck.");
+      return;
+    }
     const isEishetSkill = id => cardsDatabase[id] && cardsDatabase[id].tipo === 'Skill' && cardsDatabase[id].portador && cardsDatabase[id].portador.includes("Eishet");
     const graveItems = [];
     playtestState.grave.forEach((id, gIdx) => {
@@ -34540,7 +34742,7 @@ function activateBenchEffect(index) {
       shuffleArray(playtestState.deck);
       bItem.effectUsed = true;
       addLog(`[Efecto Lyna Banca BBX-SP286] Agregaste a <strong>${cardsDatabase[chosenId].nombre}</strong> de tu deck a tu mano y barajaste el mazo.`, 'var(--accent-purple)');
-      checkAndTriggerRelampago();
+      checkAndTriggerRelampago('player');   // agregó el jugador: no cuenta
       checkAndTriggerInestabilidad('player');
       updatePlaytestView();
     });
@@ -34809,6 +35011,10 @@ function activateEffect(slotIndex) {
   else if (card.id === 'BBX-SP011') {
     if (!slot.skills || slot.skills.length < 2) {
       alert("No se cumple el requisito: Sophia debe estar portando 2 o más Skills para activar su efecto.");
+      return;
+    }
+    if (!canEquipFromZone('deck')) {
+      alert("No puedes portar Skills desde tu deck debido al efecto continuo de Katherine (SP085).");
       return;
     }
     
@@ -35168,6 +35374,11 @@ function activateEffect(slotIndex) {
       alert("No quedan suficientes cartas en tu deck para robar.");
       return;
     }
+    // Void-oh SP308 (nadie roba 2+ por efectos de cartas en el campo), Helica/Nara, SP165: no se puede robar 2
+    if (isVoidOhActive() || isDrawByCharacterBlocked('player') || isDrawBlockedByNara('player') || playtestState.cannotDrawByEffectsThisTurn) {
+      alert("No puedes robar 2 cartas por este efecto ahora (Void-oh SP308 u otro efecto continuo lo impide).");
+      return;
+    }
 
     // Paso 1: Robar 2 cartas
     drawCard('character');
@@ -35207,6 +35418,10 @@ function activateEffect(slotIndex) {
 
   // 1.9.9.9.11 Roy SP051 (15+ en cementerio: barajar skills de Roy del cementerio, y destruir hasta esa cantidad en campo)
   else if (card.id === 'BBX-SP051') {
+    if (isPuntoDeControlActive()) {
+      alert("Punto de control (SP198): ningún jugador puede regresar cartas del cementerio al deck.");
+      return;
+    }
     if (playtestState.grave.length < 15) {
       alert("No se cumple el requisito: Necesitas 15 o más cartas en tu cementerio.");
       return;
@@ -35217,7 +35432,7 @@ function activateEffect(slotIndex) {
     for (let i = playtestState.grave.length - 1; i >= 0; i--) {
       const gid = playtestState.grave[i];
       const c = cardsDatabase[gid];
-      if (c.tipo === 'Skill' && c.portador === 'Roy') {
+      if (c.tipo === 'Skill' && skillBelongsTo(c, 'Roy')) {
         roySkillsInGrave.push({ id: gid, graveIdx: i });
       }
     }
@@ -35419,7 +35634,7 @@ function activateEffect(slotIndex) {
 
     for (let i = 0; i < totalAEnviar; i++) {
       if (playtestState.deck.length > 0) {
-        const topId = playtestState.deck.shift();
+        const topId = playtestState.deck[0];   // sendFromDeckToGrave ya lo saca del deck (con shift() quitaba OTRA copia igual)
         sendFromDeckToGrave(topId);
         enviadasIds.push(cardsDatabase[topId].nombre);
       }
@@ -35482,7 +35697,7 @@ function activateEffect(slotIndex) {
       return;
     }
 
-    const isSkillPropia = (id) => cardsDatabase[id].tipo === 'Skill' && cardsDatabase[id].portador === 'Katherine';
+    const isSkillPropia = (id) => cardsDatabase[id].tipo === 'Skill' && skillBelongsTo(cardsDatabase[id], 'Katherine');
     const choices = [];
 
     playtestState.hand.forEach((id, idx) => {
@@ -35579,7 +35794,7 @@ function activateEffect(slotIndex) {
     const isDeidaSkill = (id) => cardsDatabase[id].tipo === 'Skill' && cardsDatabase[id].portador === 'Deida';
     const eligibleSkills = [];
     playtestState.grave.forEach((id, idx) => {
-      if (isDeidaSkill(id)) {
+      if (isDeidaSkill(id) && canEquipFromZone('grave', id)) {
         if (id === 'BBX-SP104' && slot.skills.includes('BBX-SP104')) {
           return;
         }
@@ -35685,7 +35900,7 @@ function activateEffect(slotIndex) {
       return;
     }
     
-    const isMarinaSkill = (id) => cardsDatabase[id].tipo === 'Skill' && cardsDatabase[id].portador === 'Marina';
+    const isMarinaSkill = (id) => cardsDatabase[id].tipo === 'Skill' && skillBelongsTo(cardsDatabase[id], 'Marina');
     const skillsInDeck = playtestState.deck.filter(isMarinaSkill);
     if (skillsInDeck.length === 0) {
       alert("No hay Skills propias de Marina en tu deck.");
@@ -35814,7 +36029,7 @@ function activateEffect(slotIndex) {
 
     if (canEquipFromZone('grave')) {
       playtestState.grave.forEach((id, idx) => {
-        if (isDeidaSkill(id)) {
+        if (isDeidaSkill(id) && canEquipFromZone('grave', id)) {
           if (id === 'BBX-SP104' && slot.skills.includes('BBX-SP104')) {
             return;
           }
@@ -35823,8 +36038,9 @@ function activateEffect(slotIndex) {
       });
     }
 
+    // Katherine (SP085), Penumbra, Contrato (SP419) o una Skill declarada por Nobuko SP189 también impiden portar desde el deck
     playtestState.deck.forEach((id, idx) => {
-      if (isDeidaSkill(id)) {
+      if (isDeidaSkill(id) && canEquipFromZone('deck', id)) {
         if (id === 'BBX-SP104' && slot.skills.includes('BBX-SP104')) {
           return;
         }
@@ -35948,12 +36164,16 @@ function activateEffect(slotIndex) {
       alert("No se cumple el requisito: Debes tener al menos 3 cartas en tu deck.");
       return;
     }
+    if (!canEquipFromZone('deck')) {
+      alert("No puedes equipar Habilidades de tu deck debido al efecto continuo de Katherine (SP085).");
+      return;
+    }
 
     const revealedIds = playtestState.deck.slice(0, 3);
     addLog(`[Efecto Roy] Revelando las primeras 3 cartas del tope del mazo...`);
 
     revealCardsSequentially(revealedIds, "Revelando Mazo (Roy SP116)", () => {
-      const isRoySkill = (id) => cardsDatabase[id].tipo === 'Skill' && cardsDatabase[id].portador === 'Roy';
+      const isRoySkill = (id) => cardsDatabase[id].tipo === 'Skill' && skillBelongsTo(cardsDatabase[id], 'Roy');
       const roySkills = revealedIds.filter(isRoySkill);
 
       if (roySkills.length > 0) {
@@ -36681,6 +36901,10 @@ function activateEffect(slotIndex) {
   // Roy BBX-SP181 (Una vez por turno: barajar 5 Skills propias de Roy de cementerio al deck -> puedes enviar hasta 3 Skills portadas al cementerio)
   else if (card.id === 'BBX-SP181') {
     if (isPuntoDeControlActive()) {
+      alert("Punto de control (SP198): ningún jugador puede regresar cartas del cementerio al deck.");
+      return;
+    }
+    if (isPuntoDeControlActive()) {
       alert("Efecto bloqueado por Punto de control: Ningún jugador puede regresar cartas del cementerio al deck.");
       return;
     }
@@ -36858,7 +37082,7 @@ function activateEffect(slotIndex) {
               slot.effectUsed = true;
               addLog(`[Efecto Helica SP185] Añadiste a tu mano <strong>${topCard.nombre}</strong> (${topCard.tipo}) desde el tope del deck.`, 'var(--accent-purple)');
               checkAndTriggerInestabilidad('player');
-              checkAndTriggerRelampago();
+              checkAndTriggerRelampago('player');   // agregó el jugador: no cuenta
               updatePlaytestView();
             }
           },
@@ -37052,7 +37276,8 @@ function activateEffect(slotIndex) {
       checkAndTriggerRomperElPiso(target.id);
       checkAndTriggerReflejo(target.id);
       checkAndTriggerFulgorOfensivo(target.id);
-      checkAndTriggerAlBorde(target.id);
+      checkAndTriggerDragoFulgor(target.id, 'player');
+      /* Al borde solo se activa desde la MANO */ void(target.id);
       checkAndTriggerEstrategia(target.id);
       checkAndTriggerHackeo(target.id);
       checkAndTriggerLlamarada(target.id);
@@ -37125,7 +37350,7 @@ function activateEffect(slotIndex) {
       checkAndTriggerRomperElPiso(target.id);
       checkAndTriggerReflejo(target.id);
       checkAndTriggerFulgorOfensivo(target.id);
-      checkAndTriggerAlBorde(target.id);
+      /* Al borde solo se activa desde la MANO */ void(target.id);
       checkAndTriggerEstrategia(target.id);
       checkAndTriggerHackeo(target.id);
       checkAndTriggerLlamarada(target.id);
@@ -37412,6 +37637,8 @@ function activateEffect(slotIndex) {
       playtestState.grave.push(chosenSkillId);
       shuffleArray(playtestState.deck);
       addLog(`[Efecto Haruka BBX-SP269] Enviaste <strong>${cardsDatabase[chosenSkillId].nombre}</strong> de tu deck al cementerio y barajaste tu deck.`, 'var(--accent-purple)');
+      checkAndTriggerFulgorOfensivo(chosenSkillId);
+      checkAndTriggerDragoFulgor(chosenSkillId, 'player');
       slot.effectUsed = true;
       checkAndTriggerInestabilidad('player');
       updatePlaytestView();
@@ -37739,7 +37966,7 @@ function activateEffect(slotIndex) {
       alert("Roy requiere tener al menos 1 Skill portada para activar su efecto.");
       return;
     }
-    const isNonRoySkill = id => cardsDatabase[id] && cardsDatabase[id].tipo === 'Skill' && cardsDatabase[id].portador !== 'Roy';
+    const isNonRoySkill = id => cardsDatabase[id] && cardsDatabase[id].tipo === 'Skill' && !skillBelongsTo(cardsDatabase[id], 'Roy');
     
     const candidates = [];
     playtestState.hand.forEach((id, idx) => {
@@ -38009,9 +38236,13 @@ function activateEffect(slotIndex) {
 
       addLog(`[Efecto Katshi] Colocaste a <strong>${cardsDatabase[chosenId].nombre}</strong> en tu Banca desde tu deck, barajaste el mazo y robaste 2 cartas.`, 'var(--accent-purple)');
       
-      // Robar 2 cartas
-      drawCard('character');
-      drawCard('character');
+      // Robar 2 cartas (Void-oh SP308: nadie roba 2 o más cartas por efectos de cartas en el campo)
+      if (isVoidOhActive()) {
+        addLog(`[Efecto Katshi] Void-oh (SP308) impide robar 2 cartas por el efecto de una carta en el campo.`, 'var(--text-muted)');
+      } else {
+        drawCard('character');
+        drawCard('character');
+      }
 
       slot.effectUsed = true;
       updatePlaytestView();
@@ -38548,7 +38779,7 @@ function activateOpponentEffect(slotIndex) {
       alert("Roy rival requiere tener al menos 1 Skill portada para activar su efecto.");
       return;
     }
-    const isNonRoySkill = id => cardsDatabase[id] && cardsDatabase[id].tipo === 'Skill' && cardsDatabase[id].portador !== 'Roy';
+    const isNonRoySkill = id => cardsDatabase[id] && cardsDatabase[id].tipo === 'Skill' && !skillBelongsTo(cardsDatabase[id], 'Roy');
     
     const oppCandidates = [];
     playtestState.opponentHand.forEach((id, idx) => {
@@ -39712,12 +39943,15 @@ function showGraveModal() {
         if (isDesenfreno) {
           const isGraveBlocked = isCardGraveEffectBlocked('player', id);
           const isDrawBlocked = isDrawBySkillBlocked();
-          const canAct = isPlayerTurn && oppHas5SkillsChar && !isDrawBlocked && !isGraveBlocked;
+          const isPuntoBlocked = typeof isPuntoDeControlActive === 'function' && isPuntoDeControlActive();   // Punto de control SP198: nadie regresa cartas del cementerio al deck
+          const canAct = isPlayerTurn && oppHas5SkillsChar && !isDrawBlocked && !isGraveBlocked && !isPuntoBlocked;
           let btnText = `✨ Activar efecto de Desenfreno`;
           if (!isPlayerTurn) {
             btnText = `⚠️ Solo en tu turno (Desenfreno)`;
           } else if (isGraveBlocked) {
             btnText = `⚠️ Efectos de cartas en el cementerio bloqueados este turno`;
+          } else if (isPuntoBlocked) {
+            btnText = `⚠️ Punto de control impide regresar cartas del cementerio al deck`;
           } else if (isDrawBlocked) {
             btnText = `⚠️ Efectos de robo bloqueados este turno`;
           } else if (!oppHas5SkillsChar) {
@@ -39750,13 +39984,16 @@ function showGraveModal() {
 
         if (isTactica) {
           const isGraveBlocked = isCardGraveEffectBlocked('player', id);
-          const isDrawBlocked = isDrawBySkillBlocked();
-          const canAct = isPlayerTurn && tacticasGraveCount >= 3 && !isDrawBlocked && !isGraveBlocked;
+          const isDrawBlocked = isDrawBySkillBlocked('player', 2);   // roba 2: Deida SP136 y Void-oh SP308 lo impiden
+          const isPuntoBlocked = typeof isPuntoDeControlActive === 'function' && isPuntoDeControlActive();   // Punto de control SP198
+          const canAct = isPlayerTurn && tacticasGraveCount >= 3 && !isDrawBlocked && !isGraveBlocked && !isPuntoBlocked;
           let btnText = `✨ Activar efecto de Táctica`;
           if (!isPlayerTurn) {
             btnText = `⚠️ Solo en tu turno (Táctica)`;
           } else if (isGraveBlocked) {
             btnText = `⚠️ Efectos de cartas en el cementerio bloqueados este turno`;
+          } else if (isPuntoBlocked) {
+            btnText = `⚠️ Punto de control impide regresar cartas del cementerio al deck`;
           } else if (isDrawBlocked) {
             btnText = `⚠️ Efectos de robo bloqueados este turno`;
           } else if (tacticasGraveCount < 3) {
@@ -40066,6 +40303,68 @@ function showOpponentGraveModal() {
         const isOpponentTurn = playtestState.turnOwner === 'opponent';
         const isBlockedGraveToHand = isGraveToHandBlocked();
         const items = [];
+
+        // Desenfreno (BBX-SP026) del rival: durante su turno, si un Personaje tuyo porta 5+ Skills, puede ponerla en el fondo de su deck y robar 1
+        if (id === 'BBX-SP026') {
+          const myHas5SkillsChar = playtestState.slots.some(s => s.character && s.skills.length >= 5);
+          const gBlocked = isCardGraveEffectBlocked('opponent', id);
+          const dBlocked = isDrawBySkillBlocked('opponent');
+          const pBlocked = typeof isPuntoDeControlActive === 'function' && isPuntoDeControlActive();
+          const canAct = isOpponentTurn && myHas5SkillsChar && !gBlocked && !dBlocked && !pBlocked;
+          let t = "✨ [RIVAL] Activar efecto de Desenfreno";
+          if (!isOpponentTurn) t = "⚠️ [RIVAL] Solo en turno rival (Desenfreno)";
+          else if (gBlocked) t = "⚠️ [RIVAL] Efectos de cartas en el cementerio bloqueados este turno";
+          else if (pBlocked) t = "⚠️ [RIVAL] Punto de control impide regresar cartas del cementerio al deck";
+          else if (dBlocked) t = "⚠️ [RIVAL] Efectos de robo bloqueados este turno";
+          else if (!myHas5SkillsChar) t = "⚠️ [RIVAL] No tienes un Personaje con 5 o más Skills";
+          items.push({
+            text: t,
+            disabled: !canAct,
+            action: () => {
+              if (playtestState.turnOwner !== 'opponent') return;
+              playtestState.opponentGrave.splice(index, 1);
+              playtestState.opponentDeck.push(id);   // al fondo, sin barajar
+              addLog(`[Efecto Desenfreno Rival] El rival movió Desenfreno al fondo de su deck y roba 1.`, 'var(--accent-purple)');
+              opponentDrawCard('skill');
+              closeModal();
+              updatePlaytestView();
+              notifySkillInGraveEffectUsed('opponent');
+            }
+          });
+        }
+
+        // Táctica (BBX-SP040) del rival: si tiene 3 copias en su cementerio, puede ponerlas en el fondo de su deck y robar 2
+        if (id === 'BBX-SP040') {
+          const copias = playtestState.opponentGrave.filter(gid => gid === 'BBX-SP040').length;
+          const gBlocked = isCardGraveEffectBlocked('opponent', id);
+          const dBlocked = isDrawBySkillBlocked('opponent', 2);
+          const pBlocked = typeof isPuntoDeControlActive === 'function' && isPuntoDeControlActive();
+          const canAct = isOpponentTurn && copias >= 3 && !gBlocked && !dBlocked && !pBlocked;
+          let t = "✨ [RIVAL] Activar efecto de Táctica";
+          if (!isOpponentTurn) t = "⚠️ [RIVAL] Solo en turno rival (Táctica)";
+          else if (gBlocked) t = "⚠️ [RIVAL] Efectos de cartas en el cementerio bloqueados este turno";
+          else if (pBlocked) t = "⚠️ [RIVAL] Punto de control impide regresar cartas del cementerio al deck";
+          else if (dBlocked) t = "⚠️ [RIVAL] Efectos de robo bloqueados este turno";
+          else if (copias < 3) t = `⚠️ [RIVAL] Requiere 3 copias de Táctica en su cementerio (tiene ${copias})`;
+          items.push({
+            text: t,
+            disabled: !canAct,
+            action: () => {
+              if (playtestState.turnOwner !== 'opponent') return;
+              let removed = 0;
+              for (let i = playtestState.opponentGrave.length - 1; i >= 0; i--) {
+                if (playtestState.opponentGrave[i] === 'BBX-SP040' && removed < 3) { playtestState.opponentGrave.splice(i, 1); removed++; }
+              }
+              playtestState.opponentDeck.push('BBX-SP040', 'BBX-SP040', 'BBX-SP040');
+              addLog(`[Efecto Táctica Rival] El rival puso 3 copias de Táctica en el fondo de su deck y roba 2.`, 'var(--accent-purple)');
+              opponentDrawCard('skill');
+              opponentDrawCard('skill');
+              closeModal();
+              updatePlaytestView();
+              notifySkillInGraveEffectUsed('opponent');
+            }
+          });
+        }
 
         const isBajoLaLuzLunar = id === 'BBX-SP341';
         if (isBajoLaLuzLunar) {
@@ -40654,7 +40953,7 @@ function checkAndTriggerRepresalia(cardId, isOpponentSource = true) {
     addLog(`[Efecto Represalia] Se envió al cementerio por efecto del adversario, pero tu deck está vacío.`, 'var(--text-muted)');
     return;
   }
-  if (isDrawBySkillBlocked()) {
+  if (isDrawBySkillBlocked('player', 2)) {
     addLog(`[Efecto Represalia] El robo por efecto de Skill está bloqueado por Deida (SP136).`, 'var(--text-muted)');
     return;
   }
@@ -40766,13 +41065,13 @@ function checkAndTriggerCrimenNocturno(cardId) {
   const isTagero = (id) => cardsDatabase[id].tipo === 'Personaje' && cardsDatabase[id].nombre.includes("Tagero");
 
   const options = [];
-  playtestState.deck.forEach((id, idx) => {
+  if (!isInmovilizarActiveNow()) playtestState.deck.forEach((id, idx) => {
     if (isTagero(id)) {
       options.push({ id, from: 'deck', realIdx: idx, text: `"${cardsDatabase[id].nombre}" (desde el Mazo)` });
     }
   });
 
-  playtestState.grave.forEach((id, idx) => {
+  if (!isGraveToHandBlocked()) playtestState.grave.forEach((id, idx) => {
     if (isTagero(id)) {
       options.push({ id, from: 'grave', realIdx: idx, text: `"${cardsDatabase[id].nombre}" (desde el Cementerio)` });
     }
@@ -40795,13 +41094,13 @@ function checkAndTriggerCrimenNocturno(cardId) {
       text: "✊ Activar Crimen nocturno (Añadir 1 Personaje Tagero)",
       action: () => {
         const currentOptions = [];
-        playtestState.deck.forEach((id, idx) => {
+        if (!isInmovilizarActiveNow()) playtestState.deck.forEach((id, idx) => {
           if (isTagero(id)) {
             currentOptions.push({ id, from: 'deck', realIdx: idx, text: `"${cardsDatabase[id].nombre}" (desde el Mazo)` });
           }
         });
 
-        playtestState.grave.forEach((id, idx) => {
+        if (!isGraveToHandBlocked()) playtestState.grave.forEach((id, idx) => {
           if (isTagero(id)) {
             currentOptions.push({ id, from: 'grave', realIdx: idx, text: `"${cardsDatabase[id].nombre}" (desde el Cementerio)` });
           }
@@ -42288,6 +42587,7 @@ function checkAndTriggerTageroSP176(skillId, removedByOpponentEffect = false) {
   if (!isTageroSkill(skillId)) return;
 
   if (!playtestState.hand.includes('BBX-SP176')) return;
+  if (isCharacterHandEffectBlocked()) return;   // Ahogarse (SP290)
   if (isDrawByCharacterBlocked() || playtestState.cannotDrawByEffectsThisTurn) return;
   if (playtestState.deck.length < 2) return;
 
@@ -42438,8 +42738,8 @@ function checkAndProtectShuffleSkillByRyuChan(targetOwner, onCancel, onProceed, 
     : (context && context.totalCardsAffected !== undefined ? context.totalCardsAffected : count);
 
   if (targetOwner === 'player') {
-    const hasRyuChan = playtestState.hand.includes('BBX-SP180');
-    const hasLyna = playtestState.hand.includes('BBX-SP369') && count >= 2 && !isCharacterHandEffectBlocked('player');
+    const hasRyuChan = playtestState.hand.includes('BBX-SP180') && !isCharacterHandEffectBlocked('player'); // Ahogarse
+    const hasLyna = playtestState.hand.includes('BBX-SP369') && totalCards >= 2 && !isCharacterHandEffectBlocked('player');
     const isBarreraBlocked = typeof isSkillHandEffectBlocked === 'function' && isSkillHandEffectBlocked('player');
     const hasBarrera = playtestState.hand.includes('BBX-SP387') && totalCards === 1 && !isBarreraBlocked;
 
@@ -42625,8 +42925,8 @@ function checkAndProtectShuffleSkillByRyuChan(targetOwner, onCancel, onProceed, 
     showContextMenu(dummyEvent, items);
   } else {
     // targetOwner === 'opponent'
-    const oppHasRyuChan = playtestState.opponentHand.includes('BBX-SP180');
-    const oppHasLyna = playtestState.opponentHand.includes('BBX-SP369') && count >= 2 && !isCharacterHandEffectBlocked('opponent');
+    const oppHasRyuChan = playtestState.opponentHand.includes('BBX-SP180') && !isCharacterHandEffectBlocked('opponent'); // Ahogarse
+    const oppHasLyna = playtestState.opponentHand.includes('BBX-SP369') && (typeof totalCards !== 'undefined' ? totalCards : count) >= 2 && !isCharacterHandEffectBlocked('opponent');
     const isOppBarreraBlocked = typeof isSkillHandEffectBlocked === 'function' && isSkillHandEffectBlocked('opponent');
     const oppHasBarrera = playtestState.opponentHand.includes('BBX-SP387') && totalCards === 1 && !isOppBarreraBlocked;
 
@@ -42776,9 +43076,9 @@ function checkAndProtectSendSkillsToGrave(targetOwner, onCancel, onProceed, coun
     : (context && context.totalCardsAffected !== undefined ? context.totalCardsAffected : count);
 
   if (targetOwner === 'player') {
-    const hasNara = playtestState.hand.includes('BBX-SP125');
+    const hasNara = playtestState.hand.includes('BBX-SP125') && !isCharacterHandEffectBlocked('player'); // Ahogarse
     const hasDobleImpetu = playtestState.grave.includes('BBX-SP210') && !isPuntoDeControlActive();
-    const hasLyna = playtestState.hand.includes('BBX-SP369') && count >= 2 && !isCharacterHandEffectBlocked('player');
+    const hasLyna = playtestState.hand.includes('BBX-SP369') && totalCards >= 2 && !isCharacterHandEffectBlocked('player');
     const isBarreraBlocked = typeof isSkillHandEffectBlocked === 'function' && isSkillHandEffectBlocked('player');
     const hasBarrera = playtestState.hand.includes('BBX-SP387') && totalCards === 1 && !isBarreraBlocked;
 
@@ -42929,9 +43229,9 @@ function checkAndProtectSendSkillsToGrave(targetOwner, onCancel, onProceed, coun
     showContextMenu(dummyEvent, items);
   } else {
     // targetOwner === 'opponent'
-    const oppHasNara = playtestState.opponentHand.includes('BBX-SP125');
+    const oppHasNara = playtestState.opponentHand.includes('BBX-SP125') && !isCharacterHandEffectBlocked('opponent'); // Ahogarse
     const oppHasDobleImpetu = playtestState.opponentGrave.includes('BBX-SP210') && !isPuntoDeControlActive();
-    const oppHasLyna = playtestState.opponentHand.includes('BBX-SP369') && count >= 2 && !isCharacterHandEffectBlocked('opponent');
+    const oppHasLyna = playtestState.opponentHand.includes('BBX-SP369') && (typeof totalCards !== 'undefined' ? totalCards : count) >= 2 && !isCharacterHandEffectBlocked('opponent');
     const isOppBarreraBlocked = typeof isSkillHandEffectBlocked === 'function' && isSkillHandEffectBlocked('opponent');
     const oppHasBarrera = playtestState.opponentHand.includes('BBX-SP387') && totalCards === 1 && !isOppBarreraBlocked;
 
@@ -43273,6 +43573,11 @@ function notifySkillsRemovedByEffect(count = 1, onDone = null, sourceOwner = 'pl
 // Marina BBX-SP233: Si una o más Skills portadas son enviadas al cementerio o barajadas al deck por el efecto de una carta, puedes enviar esta carta en tu mano al cementerio y enviar hasta 2 Skills portadas al cementerio.
 function checkAndTriggerMarinaSP233(onDone = null) {
   if (!playtestState.hand.includes('BBX-SP233')) {
+    if (typeof onDone === 'function') onDone();
+    return;
+  }
+  // Ahogarse (SP290): ningún jugador puede usar efectos de Personajes en su mano
+  if (typeof isCharacterHandEffectBlocked === 'function' && isCharacterHandEffectBlocked('player')) {
     if (typeof onDone === 'function') onDone();
     return;
   }
@@ -43641,6 +43946,12 @@ function executeMarinaSP343Activation(activatorOwner = 'player', handIndex = -1,
 // Marina (BBX-SP349): Puedes enviar esta carta en tu mano al cementerio, porta 1 Skill "¡Splash!" directamente desde tu deck a 1 Personaje Marina que controles y si lo haces, ese Personaje puede realizar hasta 2 ataques por el resto de este turno.
 function executeMarinaSP349(activatorOwner = 'player', handIndex = -1, onDone = null) {
   const isPlayer = activatorOwner === 'player';
+  // Ahogarse (SP290): ningún jugador puede usar efectos de Personajes en su mano
+  if (typeof isCharacterHandEffectBlocked === 'function' && isCharacterHandEffectBlocked(activatorOwner)) {
+    if (typeof addLog === 'function') addLog('[Efecto Marina BBX-SP349] Bloqueado por efecto continuo (efectos de Personajes en la mano).', 'var(--text-muted)');
+    if (onDone) onDone();
+    return;
+  }
   const hand = isPlayer ? playtestState.hand : playtestState.opponentHand;
   const grave = isPlayer ? playtestState.grave : playtestState.opponentGrave;
   const slots = isPlayer ? playtestState.slots : playtestState.opponentSlots;
@@ -44064,6 +44375,40 @@ function checkAndTriggerServicioImpecable(drawerOwner, sourceEffectName = '') {
   }
 }
 
+// Eishet BBX-SP326 (mano): "Si tu adversario roba 1 o más cartas por el efecto de una carta, puedes enviar esta carta en tu mano
+// al cementerio y robar 2 cartas de tu deck."  drawerOwner = quien robó; reacciona el OTRO jugador.
+function checkAndTriggerEishetSP326(drawerOwner, sourceType = '') {
+  if (sourceType !== 'character' && sourceType !== 'skill') return;
+  if (playtestState.isOnlineMatch) return;   // la reacción del rival online no está sincronizada
+  const reactor = (drawerOwner === 'player') ? 'opponent' : 'player';
+  const isPlayer = reactor === 'player';
+  const hand = isPlayer ? playtestState.hand : playtestState.opponentHand;
+  const deck = isPlayer ? playtestState.deck : playtestState.opponentDeck;
+  const grave = isPlayer ? playtestState.grave : playtestState.opponentGrave;
+  if (!hand.includes('BBX-SP326')) return;
+  if (typeof isCharacterHandEffectBlocked === 'function' && isCharacterHandEffectBlocked(reactor)) return;   // Ahogarse
+  if (deck.length < 2) return;
+  if (isDrawByCharacterBlocked(reactor) || isDrawBlockedByNara(reactor)) return;
+  if (isPlayer ? playtestState.cannotDrawByEffectsThisTurn : playtestState.opponentCannotDrawByEffectsThisTurn) return;
+
+  const activate = () => {
+    const idx = hand.indexOf('BBX-SP326');
+    if (idx === -1) return;
+    hand.splice(idx, 1);
+    grave.push('BBX-SP326');
+    addLog(`[Efecto Eishet BBX-SP326${isPlayer ? '' : ' Rival'}] Envió a Eishet de la mano al cementerio y roba 2 cartas.`, 'var(--accent-purple)');
+    for (let i = 0; i < 2; i++) { if (isPlayer) drawCard('character'); else opponentDrawCard('character'); }
+    if (typeof checkAndTriggerInestabilidad === 'function') checkAndTriggerInestabilidad(reactor);
+    updatePlaytestView();
+  };
+  const items = [
+    { text: isPlayer ? "⚡ Activar Eishet (SP326): Enviar al cementerio y robar 2 cartas" : "⚡ [RIVAL] Activar Eishet (SP326): Enviar al cementerio y robar 2 cartas", action: activate },
+    { text: isPlayer ? "❌ No activar Eishet (SP326)" : "❌ [RIVAL] No activar Eishet (SP326)", action: () => addLog(`[Eishet BBX-SP326] No se activó el efecto.`, 'var(--text-muted)') }
+  ];
+  addLog(`[Trigger Eishet BBX-SP326] ${isPlayer ? 'Tu adversario robó' : 'Robaste'} carta(s) por efecto. ¿Activar a <strong>Eishet</strong> desde la mano?`, 'var(--accent-cyan)');
+  showContextMenu({ clientX: window.innerWidth / 2 - 150, clientY: window.innerHeight / 2 - 80 }, items);
+}
+
 function checkAndTriggerHarukaSP182(recoveringOwner) {
   // Dispara cuando el adversario ('opponent') recupera carta(s) del cementerio a su mano
   if (recoveringOwner !== 'opponent') return;
@@ -44242,7 +44587,7 @@ function isSkillEffectBlocked(skillId, owner = 'player', slot = null) {
 function isSkillBannedFromEquip(skillId) {
   if (!skillId || !playtestState.cannotEquipSkillNameThisTurn) return false;
   const c = cardsDatabase[skillId];
-  return c && c.nombre === playtestState.cannotEquipSkillNameThisTurn;
+  return c && playtestState.cannotEquipSkillNameThisTurn.split('||').includes(c.nombre);
 }
 
 function isPenumbraActive() {
@@ -44439,7 +44784,7 @@ function checkAndTriggerLlamarada(cardId, owner = 'player', ctx = {}, testOption
     if (onDone) onDone(true);
   };
 
-  if (!isPlayer || (testOptions && testOptions.autoSelect !== false) || typeof showContextMenu !== 'function') {
+  if (!isPlayer || (testOptions && testOptions.autoSelect === true) || typeof showContextMenu !== 'function') {
     executeMill();
     return;
   }
@@ -44535,7 +44880,7 @@ function checkAndTriggerEspiral(cardId, owner = 'player', ctx = {}, testOptions 
     return oppSkills.slice(0, katherineCount);
   };
 
-  if (!isPlayer || (testOptions && testOptions.autoSelect !== false) || typeof openUpToMultiCardChooserModal !== 'function') {
+  if (!isPlayer || (testOptions && testOptions.autoSelect === true) || typeof openUpToMultiCardChooserModal !== 'function') {
     if (testOptions && Array.isArray(testOptions.selectedTargetIndices)) {
       const selected = testOptions.selectedTargetIndices.map(idx => initialSkills[idx]).filter(Boolean);
       executeDestruction(selected.slice(0, katherineCount));
@@ -44622,7 +44967,7 @@ function checkAndTriggerFirewall(cardId, owner = 'player', ctx = {}, testOptions
   };
   const currentKatherines = getKatherines();
 
-  if (!isPlayer || (testOptions && testOptions.autoSelect !== false) || typeof openCardChooserModal !== 'function') {
+  if (!isPlayer || (testOptions && testOptions.autoSelect === true) || typeof openCardChooserModal !== 'function') {
     const target = (testOptions && testOptions.targetId) ? (currentKatherines.find(k => k.id === testOptions.targetId) || currentKatherines[0]) : currentKatherines[0];
     executeSearch(target);
     return;
@@ -45556,8 +45901,18 @@ function checkAndTriggerReflejoSiniestroOpponent(skillId) {
 }
 
 let lastRemembranzaTriggerTime = 0;
-function checkAndTriggerRemembranza(cardId, owner = 'player') {
+function checkAndTriggerRemembranza(cardId, owner = 'player', ctx = null) {
   if (cardId !== 'BBX-SP221') return;
+
+  // Texto oficial: "...es enviada al cementerio POR EL EFECTO DE UNA CARTA". Perder la Skill por la
+  // regla de batalla NO es el efecto de una carta, así que no activa Remembranza.
+  if (ctx && ctx.reason === 'battle') return;
+  const battleMarks = playtestState.battleSentSkills && playtestState.battleSentSkills[owner];
+  const battleMarkIdx = battleMarks ? battleMarks.indexOf(cardId) : -1;
+  if (battleMarkIdx !== -1) {
+    battleMarks.splice(battleMarkIdx, 1);
+    return;
+  }
 
   const now = Date.now();
   if (now - lastRemembranzaTriggerTime < 250) {
@@ -46733,13 +47088,7 @@ function checkAndTriggerAlumbrarSP347(cardId, fromZone = 'deck', owner = 'player
     return;
   }
 
-  // Comprobar bloqueo de jugar Personajes (¡Inmovilizar! BBX-SP045)
-  const isInmovilizarActive = (playtestState.slots || []).some(s => s.character && s.skills.includes('BBX-SP045')) || 
-                              (playtestState.opponentSlots || []).some(s => s.character && s.skills.includes('BBX-SP045'));
-  if (isInmovilizarActive) {
-    addLog(`[Efecto Alumbrar BBX-SP347] No se puede activar: Bloqueado por el efecto de <strong>¡Inmovilizar!</strong> (ningún jugador puede jugar Personajes desde su mano o mazo).`, 'var(--text-muted)');
-    return;
-  }
+  // (¡Inmovilizar! SP045 solo impide AGREGAR cartas del deck a la mano; Alumbrar JUEGA al campo, así que no lo frena.)
 
   // Comprobar bloqueo de jugar Personajes desde el deck (Katherine BBX-SP350)
   if (typeof isPlayCharacterFromDeckBlocked === 'function' && isPlayCharacterFromDeckBlocked()) {
@@ -46911,6 +47260,52 @@ function checkAndTriggerAlumbrarSP347(cardId, fromZone = 'deck', owner = 'player
     const dummyEvent = { clientX: window.innerWidth / 2 - 120, clientY: window.innerHeight / 2 - 80 };
     showContextMenu(dummyEvent, items);
   }
+}
+
+// Reacciones "cuando un Personaje que controles es objetivo de un ataque": Chiako SP319 y luego Helica SP335 (banca)
+function checkAndTriggerAttackTargetReactions(defenderOwner, defenderSlot, onContinue) {
+  checkAndTriggerChiakoSP319Menu(defenderOwner, defenderSlot, () => {
+    checkAndTriggerHelicaBenchSP335(defenderOwner, defenderSlot, onContinue);
+  });
+}
+
+// Chiako BBX-SP319: "Cuando 1 Personaje Chiako que controles es objetivo de un ataque, puedes enviar al cementerio 1 Skill portada en el campo de tu adversario."
+// Se ofrece (es opcional) con SP319 en tu campo cuando cualquier Chiako tuyo es atacado; la IA lo resuelve sola.
+function checkAndTriggerChiakoSP319Menu(defenderOwner, defenderSlot, onContinue) {
+  const proceed = () => { if (typeof onContinue === 'function') onContinue(); };
+  const defSlots = defenderOwner === 'player' ? playtestState.slots : playtestState.opponentSlots;
+  const atkOwner = defenderOwner === 'player' ? 'opponent' : 'player';
+  const atkSlots = atkOwner === 'player' ? playtestState.slots : playtestState.opponentSlots;
+  const defIdx = defSlots.indexOf(defenderSlot);
+  const victimCard = defenderSlot && defenderSlot.character ? cardsDatabase[defenderSlot.character] : null;
+  if (defIdx === -1 || !victimCard || !victimCard.nombre.includes('Chiako')) { proceed(); return; }
+  const sp319 = defSlots.find(s => s && s.character === 'BBX-SP319');
+  if (!sp319 || (typeof isCharacterEffectBlocked === 'function' && isCharacterEffectBlocked(defenderOwner, sp319))) { proceed(); return; }
+  const cands = [];
+  atkSlots.forEach((s, si) => {
+    if (s && s.character && s.skills) {
+      s.skills.forEach((id, ki) => {
+        if (canRemoveSkillByEffect(id, atkOwner === 'opponent', defenderOwner, s, 'grave')) cands.push({ skId: id, slotIndex: si, skillIndex: ki });
+      });
+    }
+  });
+  if (cands.length === 0) { proceed(); return; }
+  const resolve = (c) => {
+    const run = () => {
+      checkAndTriggerChiakoSP319AttackTarget(defenderOwner, defIdx, atkOwner, (list) => list.find(x => x.slotIndex === c.slotIndex && x.skillIndex === c.skillIndex) || list[0]);
+      proceed();
+    };
+    if (typeof checkAndProtectSendSkillsToGrave === 'function') checkAndProtectSendSkillsToGrave(atkOwner, proceed, run, 1, {});
+    else run();
+  };
+  if (playtestState.isDuelVsAI && defenderOwner === 'opponent') { resolve(cands[0]); return; }
+  const items = [{ text: '💥 No activar Chiako (BBX-SP319)', action: proceed }];
+  cands.forEach(c => items.push({
+    text: `🗑️ Chiako SP319: enviar "${cardsDatabase[c.skId].nombre}" (${atkOwner === 'player' ? 'tuya' : 'del rival'}, Slot ${c.slotIndex + 1}) al cementerio`,
+    action: () => resolve(c)
+  }));
+  const dummyEvent = { clientX: window.innerWidth / 2 - 120, clientY: window.innerHeight / 2 - 80 };
+  showContextMenu(dummyEvent, items, proceed);
 }
 
 // Helica BBX-SP335:
@@ -48618,19 +49013,8 @@ function executeRoySP359Activation(activatorOwner = 'player', handIndex = -1, on
     }
   });
 
-  // Las Skills reveladas se barajan al deck
-  if (skillsToShuffle.length > 0) {
-    skillsToShuffle.forEach(sId => deck.push(sId));
-    shuffleArray(deck);
-    addLog(`${tag} Se barajaron al deck ${skillsToShuffle.length} Skill(s) revelada(s): ${skillsToShuffle.map(sId => cardsDatabase[sId]?.nombre || sId).join(', ')}.`, 'var(--accent-purple)');
-  }
-
-  // Las cartas que no son Skills permanecen en la parte superior del mazo
-  if (nonSkillsToTop.length > 0) {
-    for (let i = nonSkillsToTop.length - 1; i >= 0; i--) {
-      deck.unshift(nonSkillsToTop[i]);
-    }
-  }
+  // Revelar no cambia el orden: las 2 cartas vuelven al tope del deck tal como estaban (el texto no dice barajar).
+  deck.unshift(card1, card2);
 
   updatePlaytestView();
 
@@ -49463,7 +49847,7 @@ function executeEishetSP370Activation(slotIndex, activatorOwner = 'player', test
 
   const isEishetSkill = id => {
     const c = cardsDatabase[id];
-    return c && c.tipo === 'Skill' && (c.portador === 'Eishet' || (c.portador && c.portador.includes('Eishet')));
+    return c && c.tipo === 'Skill' && (skillBelongsTo(c, 'Eishet') || (c.portador && c.portador.includes('Eishet')));
   };
 
   const eishetSkillsInDeck = deck.filter(isEishetSkill);
@@ -50373,6 +50757,14 @@ function executeBombaSkillSP376(activatorOwner = 'player', slotIndex, skIndex, t
     return;
   }
 
+  // Conmoción (SP261): nadie puede enviar 3 o más cartas del deck al cementerio por efectos
+  if (typeof isConmocionActive === 'function' && isConmocionActive()) {
+    if (isPlayer) alert("Conmoción (SP261) impide enviar 3 o más cartas del deck al cementerio por efectos.");
+    else addLog(`${tag} Conmoción (SP261) impide enviar 3 o más cartas del deck al cementerio por efectos.`, 'var(--text-muted)');
+    if (typeof onDone === 'function') onDone();
+    return;
+  }
+
   // 4. Requisito: Adversario debe tener al menos 3 cartas en su deck
   if (oppDeck.length < 3) {
     if (isPlayer) alert("Requisito no cumplido: Tu adversario debe tener al menos 3 cartas en su deck.");
@@ -50387,15 +50779,7 @@ function executeBombaSkillSP376(activatorOwner = 'player', slotIndex, skIndex, t
   const isGraveBlocked = typeof isGraveToHandBlocked === 'function' && isGraveToHandBlocked();
   const graveMatches = !isGraveBlocked ? myGrave.filter(isExplosionSkill) : [];
 
-  if (deckMatches.length === 0 && graveMatches.length === 0) {
-    const reasonMsg = isGraveBlocked
-      ? "No tienes copias de 'Explosión' (BBX-SP318) en tu deck y los efectos para recuperar del cementerio están bloqueados."
-      : "No tienes ninguna copia de 'Explosión' (BBX-SP318) en tu deck ni en tu cementerio.";
-    if (isPlayer) alert(`Requisito no cumplido: ${reasonMsg}`);
-    else addLog(`${tag} Requisito no cumplido: ${reasonMsg}`, 'var(--text-muted)');
-    if (typeof onDone === 'function') onDone();
-    return;
-  }
+  // El efecto es enviar las 3 cartas; agregar Explosión es la consecuencia ("y si lo haces"): se puede activar aunque no haya Explosión que agregar.
 
   // Construir opciones de Explosión
   const choices = [];
@@ -50434,6 +50818,17 @@ function executeBombaSkillSP376(activatorOwner = 'player', slotIndex, skIndex, t
 
   // Paso 2: Agregar a tu mano desde tu deck o cementerio 1 Skill "Explosión"
   const resolveAddExplosion = (chosenChoice) => {
+    if (!chosenChoice) {
+      addLog(`${tag} No había ninguna "Explosión" en tu deck ni en tu cementerio para agregar a la mano.`, 'var(--text-muted)');
+      const ug = isPlayer ? (playtestState.usedGlobalEffects = playtestState.usedGlobalEffects || []) : (playtestState.opponentUsedGlobalEffects = playtestState.opponentUsedGlobalEffects || []);
+      ug.push('¡Bomba Skill!');
+      slot.usedSkills = slot.usedSkills || [];
+      slot.usedSkills.push('BBX-SP376');
+      if (effectiveSkIndex !== -1) { slot.usedSkillIndexes = slot.usedSkillIndexes || []; slot.usedSkillIndexes.push(effectiveSkIndex); }
+      if (typeof updatePlaytestView === 'function') updatePlaytestView();
+      if (typeof onDone === 'function') onDone();
+      return;
+    }
     if (chosenChoice.from === 'deck') {
       const dIdx = myDeck.indexOf(chosenChoice.id);
       if (dIdx !== -1) {
@@ -50488,6 +50883,11 @@ function executeBombaSkillSP376(activatorOwner = 'player', slotIndex, skIndex, t
   if (testOptions && testOptions.chosenIndex !== undefined) {
     const idx = testOptions.chosenIndex;
     resolveAddExplosion(choices[idx] || choices[0]);
+    return;
+  }
+
+  if (choices.length === 0) {
+    resolveAddExplosion(null);
     return;
   }
 
@@ -54885,6 +55285,12 @@ function checkAndTriggerCorrienteEsmeraldaSP394(lostSkillId, owner = 'player', t
 }
 
 function onEquippedSkillSentToGraveByEffect(skillId, slotOwner = 'player', sourceOwner = 'player') {
+  // ¡Reagrupar! (SP079): al final del turno en que fue enviada por una batalla o por el efecto de una carta del ADVERSARIO
+  if (skillId === 'BBX-SP079' && slotOwner === 'player' && sourceOwner === 'opponent') {
+    playtestState.reagruparTriggeredThisTurn = true;
+    playtestState.reagruparTurnOwner = playtestState.turnOwner;
+  }
+
   if (typeof dispatchGraveTriggers === 'function') {
     dispatchGraveTriggers(skillId, slotOwner, { isEquipped: true, sourceOwner, byEffect: true });
     if (sourceOwner !== slotOwner && typeof checkAndTriggerMarinaSP410 === 'function') {
@@ -55242,7 +55648,7 @@ function showOpponentDeckContextMenu(e) {
           updatePlaytestView();
 
           // Disparar trigger de Relámpago
-          checkAndTriggerRelampago();
+          checkAndTriggerRelampago('opponent');
         });
       }
     },
@@ -56028,7 +56434,9 @@ function showPlayerDeckContextMenu(e) {
   showContextMenu(e, items);
 }
 
-function checkAndTriggerRelampago() {
+// Relámpago (SP103): "si tu ADVERSARIO agrega a su mano cartas desde su deck por el efecto de un Personaje". adderOwner = quien agregó.
+function checkAndTriggerRelampago(adderOwner = 'opponent') {
+  if (adderOwner !== 'opponent') return;   // si agregas tú, no se activa
   let relampagoSlotIndex = -1;
   let relampagoSkIndex = -1;
 
@@ -57600,6 +58008,7 @@ function canActivateSonrisaQueAcechaSP426(activatorOwner = 'player') {
     ? (!!playtestState.usedSonrisaQueAcecha426ThisTurn || (playtestState.usedGlobalEffects || []).includes('BBX-SP426') || (playtestState.usedGlobalEffects || []).includes('Sonrisa que acecha'))
     : (!!playtestState.opponentUsedSonrisaQueAcecha426ThisTurn || (playtestState.opponentUsedGlobalEffects || []).includes('BBX-SP426') || (playtestState.opponentUsedGlobalEffects || []).includes('Sonrisa que acecha'));
   if (yaUsadoTurno) return false;
+  if (isInmovilizarActiveNow()) return false;   // ¡Inmovilizar! SP045: nadie agrega cartas del deck a la mano por Skills
 
   const slots = isPlayer ? playtestState.slots : playtestState.opponentSlots;
   const controlsCharacters = (slots || []).some(s => s && s.character);
@@ -58418,7 +58827,8 @@ function canActivateCiclonDePalmaSP429(ciclonController = 'player') {
   if (typeof isGraveyardEffectBlocked === 'function' && isGraveyardEffectBlocked(ciclonController)) return false;
 
   // 4. Debe controlar al menos 1 Personaje Lyna
-  const field = isPlayer ? playtestState.field : playtestState.opponentField;
+  // El estado real guarda el campo en slots / opponentSlots (playtestState.field no existe)
+  const field = isPlayer ? playtestState.slots : playtestState.opponentSlots;
   const controlsLyna = Array.isArray(field) && field.some(slot => {
     if (!slot || !slot.character) return false;
     const cData = typeof cardsDatabase !== 'undefined' ? cardsDatabase[slot.character] : null;
@@ -58639,6 +59049,13 @@ function executeDespliegueSP092Activation(activatorOwner = 'player', handIndex =
     return false;
   }
 
+  // ¡Inmovilizar! (SP045): nadie agrega cartas del deck a la mano por efectos de Skills
+  if (typeof isInmovilizarActiveNow === 'function' && isInmovilizarActiveNow()) {
+    if (typeof addLog === 'function') addLog(tag + ' ¡Inmovilizar! (SP045) impide agregar cartas del deck a la mano por efectos de Skills.', 'var(--text-muted)');
+    if (onDone) onDone(false);
+    return false;
+  }
+
   const hIdx = (handIndex >= 0 && hand[handIndex] === 'BBX-SP092') ? handIndex : hand.indexOf('BBX-SP092');
   if (hIdx === -1) {
     if (onDone) onDone(false);
@@ -58679,7 +59096,7 @@ function executeDespliegueSP092Activation(activatorOwner = 'player', handIndex =
     if (onDone) onDone(true);
   };
 
-  if (!isPlayer || (testOptions && testOptions.autoSelect !== false) || typeof openCardChooserModal !== 'function') {
+  if (!isPlayer || (testOptions && testOptions.autoSelect === true) || typeof openCardChooserModal !== 'function') {
     const target = (testOptions && testOptions.targetId) ? (deidaMatches.find(d => d.id === testOptions.targetId) || deidaMatches[0]) : deidaMatches[0];
     finishSelection(target);
     return true;
@@ -58748,7 +59165,7 @@ function executeEstudioSP098Activation(activatorOwner = 'player', handIndex = -1
     if (onDone) onDone(true);
   };
 
-  if (!isPlayer || (testOptions && testOptions.autoSelect !== false) || typeof openUpToMultiCardChooserModal !== 'function') {
+  if (!isPlayer || (testOptions && testOptions.autoSelect === true) || typeof openUpToMultiCardChooserModal !== 'function') {
     const qty = (testOptions && typeof testOptions.count === 'number') ? testOptions.count : 2;
     takeCopies(qty);
     return true;
@@ -58834,7 +59251,7 @@ function executeKatherineSP101Activation(activatorOwner = 'player', handIndex = 
     if (onDone) onDone(true);
   };
 
-  if (!isPlayer || (testOptions && testOptions.autoSelect !== false) || typeof openCardChooserModal !== 'function' || hand.length === 1) {
+  if (!isPlayer || (testOptions && testOptions.autoSelect === true) || typeof openCardChooserModal !== 'function' || hand.length === 1) {
     const discardIdx = (testOptions && typeof testOptions.discardIndex === 'number' && testOptions.discardIndex < hand.length)
       ? testOptions.discardIndex : 0;
     finishDiscard(discardIdx);
@@ -59086,41 +59503,66 @@ function executeRoySP130Activation(activatorOwner = 'player', handIndex = -1, te
     return true;
   }
 
+  // Texto: "envía Skills portadas al cementerio hasta la cantidad de Skills Investigación que tengas en tu cementerio"
+  // (cualquier Skill portada, propia o del adversario).
+  const ownSlots = isPlayer ? playtestState.slots : playtestState.opponentSlots;
   const targetableSkills = [];
-  oppSlots.forEach((s, sIdx) => {
-    if (s && s.character) {
-      (s.skills || []).forEach((skId, skIdx) => {
-        if (typeof canRemoveSkillByEffect !== 'function' || canRemoveSkillByEffect(skId, true, activatorOwner, s, 'grave')) {
-          targetableSkills.push({ id: skId, slotIdx: sIdx, charName: cardsDatabase[s.character]?.nombre });
-        }
-      });
-    }
-  });
+  const collect = (slotsArr, owner, isOppSlot) => {
+    slotsArr.forEach((sl, sIdx) => {
+      if (sl && sl.character) {
+        (sl.skills || []).forEach((skId, skIdx) => {
+          if (typeof canRemoveSkillByEffect !== 'function' || canRemoveSkillByEffect(skId, isOppSlot, activatorOwner, sl, 'grave')) {
+            targetableSkills.push({ id: skId, owner, slotsArr, slotIdx: sIdx, skIdx, charName: cardsDatabase[sl.character]?.nombre });
+          }
+        });
+      }
+    });
+  };
+  collect(oppSlots, oppOwner, true);
+  collect(ownSlots, activatorOwner, false);
 
   const maxQty = Math.min(cantInvestigacion, targetableSkills.length);
-  const removedLogs = [];
-  targetableSkills.slice(0, maxQty).forEach(item => {
-    const s = oppSlots[item.slotIdx];
-    const skIndex = s.skills.indexOf(item.id);
-    if (skIndex !== -1) {
-      const rem = s.skills.splice(skIndex, 1)[0];
-      oppGrave.push(rem);
-      removedLogs.push(cardsDatabase[rem]?.nombre || rem);
-      if (typeof onEquippedSkillSentToGraveByEffect === 'function') {
-        onEquippedSkillSentToGraveByEffect(rem, oppOwner, activatorOwner);
-      }
-      if (typeof dispatchGraveTriggers === 'function') {
-        dispatchGraveTriggers(rem, oppOwner, { isEquipped: true, fromZone: 'field' });
-      }
+  const applyRemoval = (chosen) => {
+    const removedLogs = [];
+    const bySlot = new Map();
+    chosen.forEach(item => {
+      const k = (item.slotsArr === ownSlots ? 'own' : 'opp') + item.slotIdx;
+      if (!bySlot.has(k)) bySlot.set(k, []);
+      bySlot.get(k).push(item);
+    });
+    bySlot.forEach(items => {
+      items.sort((x, y) => y.skIdx - x.skIdx).forEach(item => {
+        const sl = item.slotsArr[item.slotIdx];
+        const rem = sl.skills.splice(item.skIdx, 1)[0];
+        ((item.owner === 'player') ? playtestState.grave : playtestState.opponentGrave).push(rem);
+        removedLogs.push(cardsDatabase[rem]?.nombre || rem);
+        if (typeof onEquippedSkillSentToGraveByEffect === 'function') {
+          onEquippedSkillSentToGraveByEffect(rem, item.owner, activatorOwner);
+        }
+      });
+    });
+    if (typeof notifySkillsRemovedByEffect === 'function') {
+      notifySkillsRemovedByEffect(removedLogs.length, 'grave', activatorOwner);
     }
-  });
+    if (typeof addLog === 'function') addLog(tag + ' Envió al cementerio Skills portadas: ' + removedLogs.join(', '), 'var(--accent-purple)');
+    if (typeof updatePlaytestView === 'function') updatePlaytestView();
+    if (onDone) onDone(true);
+  };
 
-  if (typeof notifySkillsRemovedByEffect === 'function') {
-    notifySkillsRemovedByEffect(removedLogs.length, 'grave', activatorOwner);
+  if (maxQty === 0) {
+    if (typeof updatePlaytestView === 'function') updatePlaytestView();
+    if (onDone) onDone(true);
+    return true;
   }
-  if (typeof addLog === 'function') addLog(tag + ' Destruyó Skills: ' + removedLogs.join(', '), 'var(--accent-purple)');
-  if (typeof updatePlaytestView === 'function') updatePlaytestView();
-  if (onDone) onDone(true);
+  if (isPlayer) {
+    const chooserTargets = targetableSkills.map(item => ({ id: item.id, owner: item.owner, text: `"${cardsDatabase[item.id].nombre}" (de ${item.charName} - ${item.owner === 'player' ? 'Tú' : 'Rival'})` }));
+    openUpToMultiCardChooserModal(chooserTargets, `Roy: Selecciona hasta ${maxQty} Skill(s) portada(s) para enviar al cementerio`, maxQty, (idxs) => {
+      applyRemoval((idxs || []).map(i => targetableSkills[i]).filter(Boolean));
+    });
+  } else {
+    // Rival (IA / mano remota): prioriza las Skills del adversario de quien activa
+    applyRemoval(targetableSkills.filter(x => x.owner === oppOwner).concat(targetableSkills.filter(x => x.owner !== oppOwner)).slice(0, maxQty));
+  }
   return true;
 }
 
@@ -59301,38 +59743,53 @@ function executeSophiaSP190Activation(activatorOwner = 'player', handIndex = -1,
     return false;
   }
 
-  const discardedId = hand.splice(hIdx, 1)[0];
-  grave.push(discardedId);
-  if (typeof addLog === 'function') addLog(tag + ' Envió a Sophia al cementerio como costo.', 'var(--accent-purple)');
-
-  if (typeof dispatchGraveTriggers === 'function') {
-    dispatchGraveTriggers(discardedId, activatorOwner, { fromZone: 'hand' });
+  // Fuentes posibles de Dirigir el caos (Katherine SP085 impide portar desde el deck o desde el cementerio).
+  // Si no hay ninguna, no se activa (no se paga el costo en vano).
+  const sources = [];
+  if (deck.includes('BBX-SP064') && (typeof canEquipFromZone !== 'function' || canEquipFromZone('deck'))) sources.push('deck');
+  if (grave.includes('BBX-SP064') && (typeof canEquipFromZone !== 'function' || canEquipFromZone('grave'))) sources.push('grave');
+  if (sources.length === 0) {
+    if (typeof addLog === 'function') addLog(tag + ' No hay Dirigir el caos que se pueda portar desde tu deck o cementerio.', 'var(--text-muted)');
+    if (onDone) onDone(false);
+    return false;
   }
 
-  // Buscar Dirigir el caos (BBX-SP064) en deck o grave
-  let targetCopyId = null;
-  const dIdx = deck.indexOf('BBX-SP064');
-  if (dIdx !== -1) {
-    targetCopyId = deck.splice(dIdx, 1)[0];
-    if (typeof shuffleArray === 'function') shuffleArray(deck);
-  } else {
-    const gIdx = grave.indexOf('BBX-SP064');
-    if (gIdx !== -1) {
-      targetCopyId = grave.splice(gIdx, 1)[0];
+  const pickSource = (cb) => {
+    if (sources.length === 1 || !isPlayer || typeof openCardChooserModal !== 'function') return cb(sources[0]);
+    openCardChooserModal(sources.map(src => ({ id: 'BBX-SP064', owner: 'player', text: src === 'deck' ? 'Dirigir el caos (desde tu deck)' : 'Dirigir el caos (desde tu cementerio)' })),
+      'Sophia: ¿desde dónde portas Dirigir el caos?', (idx) => cb(sources[idx]));
+  };
+  const pickSlot = (cb) => {
+    if (controlledSlots.length === 1 || !isPlayer || typeof openCardChooserModal !== 'function') return cb(controlledSlots[0]);
+    openCardChooserModal(controlledSlots.map(sl => ({ id: sl.character, owner: 'player' })), 'Sophia: Selecciona el Personaje al que portarás Dirigir el caos', (idx) => cb(controlledSlots[idx]));
+  };
+
+  pickSource((source) => pickSlot((targetSlot) => {
+    const h2 = hand.indexOf('BBX-SP190');
+    if (h2 === -1) { if (onDone) onDone(false); return; }
+    const discardedId = hand.splice(h2, 1)[0];
+    grave.push(discardedId);
+    if (typeof addLog === 'function') addLog(tag + ' Envió a Sophia al cementerio como costo.', 'var(--accent-purple)');
+    if (typeof dispatchGraveTriggers === 'function') {
+      dispatchGraveTriggers(discardedId, activatorOwner, { fromZone: 'hand' });
     }
-  }
 
-  if (targetCopyId) {
-    const targetSlot = controlledSlots[0];
-    targetSlot.skills = targetSlot.skills || [];
-    targetSlot.skills.push(targetCopyId);
-    if (typeof addLog === 'function') addLog(tag + ' Portó Dirigir el caos a <strong>' + (cardsDatabase[targetSlot.character]?.nombre) + '</strong>.', 'var(--accent-purple)');
-  } else {
-    if (typeof addLog === 'function') addLog(tag + ' No se encontró Dirigir el caos en deck ni cementerio.', 'var(--text-muted)');
-  }
-
-  if (typeof updatePlaytestView === 'function') updatePlaytestView();
-  if (onDone) onDone(true);
+    let targetCopyId = null;
+    if (source === 'deck') {
+      const dIdx = deck.indexOf('BBX-SP064');
+      if (dIdx !== -1) { targetCopyId = deck.splice(dIdx, 1)[0]; if (typeof shuffleArray === 'function') shuffleArray(deck); }
+    } else {
+      const gIdx = grave.indexOf('BBX-SP064');
+      if (gIdx !== -1) targetCopyId = grave.splice(gIdx, 1)[0];
+    }
+    if (targetCopyId) {
+      targetSlot.skills = targetSlot.skills || [];
+      targetSlot.skills.push(targetCopyId);
+      if (typeof addLog === 'function') addLog(tag + ' Portó Dirigir el caos a <strong>' + (cardsDatabase[targetSlot.character]?.nombre) + '</strong>.', 'var(--accent-purple)');
+    }
+    if (typeof updatePlaytestView === 'function') updatePlaytestView();
+    if (onDone) onDone(true);
+  }));
   return true;
 }
 
@@ -59564,7 +60021,7 @@ function executeKatherineSP228Activation(activatorOwner = 'player', handIndex = 
     if (onDone) onDone(true);
   };
 
-  if (!isPlayer || (testOptions && testOptions.autoSelect !== false) || typeof openCardChooserModal !== 'function' || hand.length === 1) {
+  if (!isPlayer || (testOptions && testOptions.autoSelect === true) || typeof openCardChooserModal !== 'function' || hand.length === 1) {
     const discardIdx = (testOptions && typeof testOptions.discardIndex === 'number' && testOptions.discardIndex < hand.length)
       ? testOptions.discardIndex : 0;
     finishDiscard(discardIdx);
@@ -59599,7 +60056,7 @@ function executeDescensoSP241Activation(activatorOwner = 'player', handIndex = -
     return false;
   }
 
-  const isDrawBlocked = (typeof isDrawBySkillBlocked === 'function' && isDrawBySkillBlocked(activatorOwner)) ||
+  const isDrawBlocked = (typeof isDrawBySkillBlocked === 'function' && isDrawBySkillBlocked(activatorOwner, bench.length)) ||
     (isPlayer ? playtestState.cannotDrawByEffectsThisTurn : playtestState.opponentCannotDrawByEffectsThisTurn);
   if (isDrawBlocked) {
     if (typeof addLog === 'function') addLog(tag + ' El robo de cartas está bloqueado este turno.', 'var(--text-muted)');
@@ -60124,3 +60581,159 @@ if (typeof window !== 'undefined') {
   window.endCurrentTurn = endCurrentTurn;
   window.exitGame = exitGame;
 }
+
+
+// ============================================================================
+// EFECTOS "SI ESTA CARTA ES ENVIADA AL CEMENTERIO" = EFECTOS DE CEMENTERIO
+// ----------------------------------------------------------------------------
+// Confirmado por el creador del juego físico: estas cartas se resuelven DESDE el cementerio
+// (deben estar ahí para resolver). Por eso les aplican los mismos bloqueos que a cualquier otro
+// efecto de cementerio:
+//   - Anhelo (BBX-SP352): el adversario no puede usar efectos de cartas en su cementerio este turno
+//   - Lyna (BBX-SP327): ningún jugador puede usar efectos de Personajes en su cementerio
+//   - Secretos de Fafnirland (BBX-SP332): ningún jugador puede usar efectos de Skills desde sus cementerios
+//   - Próximo destino (BBX-SP406)
+// Cada disparador de la tabla se envuelve con la comprobación de RulesEngine.canActivateFromZone.
+// La prueba deckbuilder/test_audit_grave_gates.js falla si aparece una carta con este tipo de texto
+// sin su puerta, así que al agregar cartas nuevas el aviso es automático.
+// ============================================================================
+const GRAVE_EFFECT_CARD_IDS = new Set([
+  'BBX-SP006', 'BBX-SP014', 'BBX-SP015', 'BBX-SP021', 'BBX-SP022', 'BBX-SP028',
+  'BBX-SP035', 'BBX-SP036', 'BBX-SP038', 'BBX-SP047', 'BBX-SP048', 'BBX-SP049',
+  'BBX-SP050', 'BBX-SP053', 'BBX-SP055', 'BBX-SP072', 'BBX-SP081', 'BBX-SP087',
+  'BBX-SP088', 'BBX-SP094', 'BBX-SP095', 'BBX-SP106', 'BBX-SP123', 'BBX-SP124',
+  'BBX-SP134', 'BBX-SP140', 'BBX-SP143', 'BBX-SP151', 'BBX-SP152', 'BBX-SP156',
+  'BBX-SP159', 'BBX-SP162', 'BBX-SP170', 'BBX-SP191', 'BBX-SP195', 'BBX-SP203',
+  'BBX-SP205', 'BBX-SP221', 'BBX-SP234', 'BBX-SP238', 'BBX-SP255', 'BBX-SP256',
+  'BBX-SP260', 'BBX-SP268', 'BBX-SP271', 'BBX-SP272', 'BBX-SP273', 'BBX-SP274',
+  'BBX-SP291', 'BBX-SP292', 'BBX-SP300', 'BBX-SP303', 'BBX-SP310', 'BBX-SP313',
+  'BBX-SP325', 'BBX-SP329', 'BBX-SP347', 'BBX-SP352', 'BBX-SP355', 'BBX-SP363',
+  'BBX-SP375', 'BBX-SP385', 'BBX-SP389', 'BBX-SP402', 'BBX-SP407', 'BBX-SP413',
+  'BBX-SP421'
+]);
+
+// [función disparadora, posición del ID de la carta, posición del owner (null = no lo recibe), owner por defecto]
+const GRAVE_TRIGGER_GATES = [
+  ['checkAndTriggerSupportPlan', 0, null, 'player'],
+  ['checkAndTriggerAlBorde', 0, null, 'player'],
+  ['checkAndTriggerExplosionTrueno', 1, null, 'player'],
+  ['checkAndTriggerCargaSorpresa', 0, null, 'player'],
+  ['checkAndTriggerDesechos', 0, null, 'player'],
+  ['checkAndTriggerSplash', 0, 1, 'player'],
+  ['checkAndTriggerArremetida', 0, null, 'player'],
+  ['checkAndTriggerReflejo', 0, null, 'player'],
+  ['checkAndTriggerPeligroInminente', 0, null, 'player'],
+  ['checkAndTriggerRomperElPiso', 0, null, 'player'],
+  ['checkAndTriggerEstrategia', 0, null, 'player'],
+  ['checkAndTriggerContraofensiva', 0, null, 'player'],
+  ['checkAndTriggerHackeo', 0, null, 'player'],
+  ['checkAndTriggerLlamarada', 0, 1, 'player'],
+  ['checkAndTriggerEspiral', 0, 1, 'player'],
+  ['checkAndTriggerFirewall', 0, 1, 'player'],
+  ['checkAndTriggerPresidioIncierto', 0, null, 'player'],
+  ['checkAndTriggerConectarSistemaPlayer', 0, null, 'player'],
+  ['checkAndTriggerConectarSistemaOpponent', 0, null, 'opponent'],
+  ['checkAndTriggerFulgorProminentePlayer', 0, null, 'player'],
+  ['checkAndTriggerFulgorProminenteOpponent', 0, null, 'opponent'],
+  ['checkAndTriggerDesdeLaSombraPlayer', 0, null, 'player'],
+  ['checkAndTriggerDesdeLaSombraOpponent', 0, null, 'opponent'],
+  ['checkAndTriggerFervor', 0, null, 'player'],
+  ['checkAndTriggerColgante', 0, 1, 'player'],
+  ['checkAndTriggerConcentrarFuego', 0, null, 'player'],
+  ['checkAndTriggerCrimenNocturno', 0, null, 'player'],
+  ['checkAndTriggerAlmacenamientoFallido', 0, null, 'player'],
+  ['checkAndTriggerKatshi159', 0, null, 'player'],
+  ['checkAndTriggerFulgorOfensivo', 0, null, 'player'],
+  ['checkAndTriggerEspiralDigital', 0, null, 'player'],
+  ['checkAndTriggerPlanDeSupervivencia', 0, null, 'player'],
+  ['checkAndTriggerLiberarEstatica', 0, null, 'player'],
+  ['checkAndTriggerBolaDeFuego', 0, null, 'player'],
+  ['checkAndTriggerKatshi205', 0, null, 'player'],
+  ['checkAndTriggerRemembranza', 0, 1, 'player'],
+  ['checkAndTriggerQuiebreSP234', 0, null, 'player'],
+  ['checkAndTriggerTorbellino', 0, null, 'player'],
+  ['checkAndTriggerTorbellinoOpponent', 0, null, 'opponent'],
+  ['checkAndTriggerKatshi255', 0, null, 'player'],
+  ['checkAndTriggerKatshi255Opponent', 0, null, 'opponent'],
+  ['checkAndTriggerReflejoSiniestro', 0, null, 'player'],
+  ['checkAndTriggerReflejoSiniestroOpponent', 0, null, 'opponent'],
+  ['checkAndTriggerKatshi260', 0, null, 'player'],
+  ['checkAndTriggerKatshi260Opponent', 0, null, 'opponent'],
+  ['checkAndTriggerEnergiaArcana', 0, null, 'player'],
+  ['checkAndTriggerEnergiaArcanaOpponent', 0, null, 'opponent'],
+  ['checkAndTriggerVendavalTajante', 0, 2, 'player'],
+  ['checkAndTriggerVendavalTajanteOpponent', 0, 2, 'opponent'],
+  ['checkAndTriggerDesenfundar', 0, 2, 'player'],
+  ['checkAndTriggerDesenfundarOpponent', 0, 2, 'opponent'],
+  ['checkAndTriggerTripleEstocada', 0, 2, 'player'],
+  ['checkAndTriggerTripleEstocadaOpponent', 0, 2, 'opponent'],
+  ['checkAndTriggerDescuido', 0, 2, 'player'],
+  ['checkAndTriggerDescuidoOpponent', 0, 2, 'opponent'],
+  ['checkAndTriggerEscape', 0, 1, 'player'],
+  ['checkAndTriggerDesvelo', 0, 1, 'player'],
+  ['checkAndTriggerHoraDelTe', 0, 1, 'player'],
+  ['checkAndTriggerDragoFulgor', 0, 1, 'player'],
+  ['checkAndTriggerHoloescudo', 0, 1, 'player'],
+  ['checkAndTriggerTajoVentada', 0, 1, 'player'],
+  ['checkAndTriggerPorAlla', 0, 1, 'player'],
+  ['checkAndTriggerFuegoDigital', 0, 2, 'player'],
+  ['checkAndTriggerAlumbrarSP347', 0, 2, 'player'],
+  ['checkAndTriggerAnheloSP352', 0, 1, 'player'],
+  ['checkAndTriggerInermeSP355', 0, 1, 'player'],
+  ['checkAndTriggerTareaNocturnaSP363', 0, 2, 'player'],
+  ['checkAndTriggerDescifrarRutaSP375', 0, 1, 'player'],
+  ['checkAndTriggerCaidaOportunaSP385', 0, 1, 'player'],
+  ['checkAndTriggerMareoSP389', 0, 1, 'player'],
+  ['checkAndTriggerEncargoSP402', 0, 2, 'player'],
+  ['checkAndTriggerTormentaDigitalSP407', 0, 2, 'player'],
+  ['checkAndTriggerFlamaCerteraSP413', 0, 2, 'player'],
+  ['checkAndTriggerVoluntadDelAguaSP421', 0, 1, 'player']
+];
+
+function isGraveEffectBlockedForCard(owner, cardId) {
+  if (typeof window.RulesEngine !== 'undefined' && typeof window.RulesEngine.canActivateFromZone === 'function') {
+    // canActivateFromZone deja en el log el motivo del bloqueo (Anhelo, Lyna, Fafnirland...)
+    return !window.RulesEngine.canActivateFromZone(cardId, 'grave', owner).allowed;
+  }
+  return isCardGraveEffectBlocked(owner, cardId);
+}
+
+// Skills cuyo texto dice "si esta carta es enviada al cementerio POR UNA BATALLA": solo se resuelven si la pérdida
+// fue por la regla de batalla (marca de pushSkillToGraveByBattle o contexto reason:'battle' de la IA).
+// [función disparadora propia -> ID de su carta]. ¡Inerme! (SP355) queda fuera: se activa desde la ventana del cementerio.
+const BATTLE_ONLY_OWN = {
+  checkAndTriggerSupportPlan: 'BBX-SP014', checkAndTriggerExplosionTrueno: 'BBX-SP021', checkAndTriggerDesechos: 'BBX-SP022',
+  checkAndTriggerSplash: 'BBX-SP028', checkAndTriggerArremetida: 'BBX-SP035', checkAndTriggerCargaSorpresa: 'BBX-SP048',
+  checkAndTriggerPeligroInminente: 'BBX-SP049', checkAndTriggerRomperElPiso: 'BBX-SP053', checkAndTriggerPresidioIncierto: 'BBX-SP095',
+  checkAndTriggerConectarSistemaPlayer: 'BBX-SP123', checkAndTriggerConectarSistemaOpponent: 'BBX-SP123',
+  checkAndTriggerFulgorProminentePlayer: 'BBX-SP124', checkAndTriggerFulgorProminenteOpponent: 'BBX-SP124',
+  checkAndTriggerColgante: 'BBX-SP143', checkAndTriggerPlanDeSupervivencia: 'BBX-SP191', checkAndTriggerAnheloSP352: 'BBX-SP352'
+};
+
+function installGraveEffectGates() {
+  GRAVE_TRIGGER_GATES.forEach(([name, idPos, ownerPos, defaultOwner]) => {
+    const original = window[name];
+    if (typeof original !== 'function' || original.__graveGated) return;
+    const gated = function () {
+      const cardId = arguments[idPos];
+      const owner = (ownerPos !== null && arguments[ownerPos]) ? arguments[ownerPos] : defaultOwner;
+      // "...por una batalla": un efecto de carta que envía la Skill al cementerio NO la activa
+      if (BATTLE_ONLY_OWN[name] === cardId && !takeBattleSentMark(cardId, owner, arguments)) {
+        return;
+      }
+      if (GRAVE_EFFECT_CARD_IDS.has(cardId) && isGraveEffectBlockedForCard(owner, cardId)) {
+        return;
+      }
+      return gated.__orig.apply(this, arguments);
+    };
+    gated.__orig = original;
+    gated.__graveGated = true;
+    window[name] = gated;
+  });
+}
+installGraveEffectGates();
+window.GRAVE_EFFECT_CARD_IDS = GRAVE_EFFECT_CARD_IDS;
+window.GRAVE_TRIGGER_GATES = GRAVE_TRIGGER_GATES;
+window.BATTLE_ONLY_OWN = BATTLE_ONLY_OWN;
+window.takeBattleSentMark = takeBattleSentMark;
+window.isGraveEffectBlockedForCard = isGraveEffectBlockedForCard;

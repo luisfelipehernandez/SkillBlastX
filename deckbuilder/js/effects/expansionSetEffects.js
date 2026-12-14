@@ -72,6 +72,7 @@
     if (typeof playtestState === 'undefined' || !playtestState) return false;
     const usedList = (owner === 'player') ? (playtestState.usedGlobalEffects || []) : (playtestState.opponentUsedGlobalEffects || []);
     if (usedList.includes('Búsqueda')) return false;
+    if (typeof root.isInmovilizarActiveNow === 'function' && root.isInmovilizarActiveNow()) return false;   // ¡Inmovilizar! SP045: nadie agrega cartas del deck a la mano por Skills
     const myDeck = (owner === 'player') ? playtestState.deck : playtestState.opponentDeck;
     return myDeck.length > 0;
   }
@@ -98,16 +99,24 @@
       return false;
     }
 
-    const chosenId = (typeof onChosen === 'function') ? onChosen(validTargets) : validTargets[0];
-    const deckIdx = myDeck.indexOf(chosenId);
-    if (deckIdx !== -1) myDeck.splice(deckIdx, 1);
-    myHand.push(chosenId);
+    const finish = (chosenId) => {
+      const deckIdx = myDeck.indexOf(chosenId);
+      if (deckIdx !== -1) myDeck.splice(deckIdx, 1);
+      myHand.push(chosenId);
 
-    if (typeof root.shuffleArray === 'function') root.shuffleArray(myDeck);
-    if (typeof root.addLog === 'function') {
-      root.addLog(`[Búsqueda] Agregaste <strong>${root.cardsDatabase[chosenId].nombre}</strong> a tu mano desde tu deck.`, 'var(--accent-purple)');
+      if (typeof root.shuffleArray === 'function') root.shuffleArray(myDeck);
+      if (typeof root.addLog === 'function') {
+        root.addLog(`[Búsqueda] Agregaste <strong>${root.cardsDatabase[chosenId].nombre}</strong> a tu mano desde tu deck.`, 'var(--accent-purple)');
+      }
+      if (typeof root.updatePlaytestView === 'function') root.updatePlaytestView();
+    };
+    if (typeof onChosen === 'function') { finish(onChosen(validTargets)); return true; }
+    if (isPlayer && typeof root.openCardChooserModal === 'function') {
+      // el jugador ELIGE la carta (no se toma la primera válida)
+      root.openCardChooserModal(validTargets.map(id => ({ id, owner: 'player', from: 'deck' })), "Búsqueda: Selecciona 1 carta de tu deck para agregar a tu mano", (chosenIdx) => finish(validTargets[chosenIdx]));
+      return true;
     }
-    if (typeof root.updatePlaytestView === 'function') root.updatePlaytestView();
+    finish(validTargets[0]);
     return true;
   }
 
@@ -149,6 +158,13 @@
         return;
       }
 
+      // Punto de control (SP198): nadie regresa cartas del cementerio al deck
+      if (typeof root.isPuntoDeControlActive === 'function' && root.isPuntoDeControlActive()) {
+        if (typeof root.addLog === 'function') root.addLog(`[Encantamiento] Punto de control impide barajar cartas del cementerio al deck.`, 'var(--text-muted)');
+        if (typeof root.updatePlaytestView === 'function') root.updatePlaytestView();
+        return;
+      }
+
       if (typeof onChosenRecycle === 'function') {
         const toRecycleId = onChosenRecycle(myGrave);
         if (toRecycleId) proceedRecycle(toRecycleId);
@@ -156,10 +172,12 @@
         return;
       }
 
-      if (isPlayer && typeof root.openCardChooserModal === 'function') {
+      if (isPlayer && typeof root.openUpToMultiCardChooserModal === 'function') {
+        // "puedes barajar": el jugador puede elegir 0 o 1 carta
         const chooserGrave = myGrave.map(id => ({ id, owner: 'player' }));
-        root.openCardChooserModal(chooserGrave, "Encantamiento: Selecciona 1 carta de tu cementerio para barajar al deck", (chosenIdx) => {
-          proceedRecycle(myGrave[chosenIdx]);
+        root.openUpToMultiCardChooserModal(chooserGrave, "Encantamiento: Selecciona hasta 1 carta de tu cementerio para barajar al deck", 1, (idxs) => {
+          if (idxs && idxs.length > 0) proceedRecycle(myGrave[idxs[0]]);
+          else if (typeof root.updatePlaytestView === 'function') root.updatePlaytestView();
         });
       } else {
         proceedRecycle(myGrave[0]);
@@ -254,13 +272,23 @@
     if (typeof playtestState === 'undefined' || !playtestState) return false;
     const oppSlots = (attackerOwner === 'player') ? playtestState.slots : playtestState.opponentSlots;
     const oppGrave = (attackerOwner === 'player') ? playtestState.grave : playtestState.opponentGrave;
+    const defSlots = (defenderOwner === 'player') ? playtestState.slots : playtestState.opponentSlots;
 
-    // Recoger skills portadas en el campo del adversario
+    // Chiako SP319: "Cuando 1 Personaje Chiako que controles es objetivo de un ataque": cualquier Chiako atacado, con SP319 en tu campo.
+    const victim = defSlots[defenderSlotIdx];
+    const victimCard = victim && victim.character && root.cardsDatabase ? root.cardsDatabase[victim.character] : null;
+    if (!victimCard || !victimCard.nombre.includes('Chiako')) return false;
+    const sp319 = defSlots.find(s => s && s.character === 'BBX-SP319');
+    if (!sp319) return false;
+    if (typeof root.isCharacterEffectBlocked === 'function' && root.isCharacterEffectBlocked(defenderOwner, sp319)) return false;
+
+    // Recoger skills portadas en el campo del adversario que puedan ser enviadas por efecto (Salvaguarda, etc.)
     const candidateSkills = [];
     oppSlots.forEach((s, sIdx) => {
       if (s && s.character && s.skills && s.skills.length > 0) {
         s.skills.forEach((skId, skIdx) => {
-          candidateSkills.push({ skId, slotIndex: sIdx, skillIndex: skIdx });
+          const canSend = (typeof root.canRemoveSkillByEffect !== 'function') || root.canRemoveSkillByEffect(skId, attackerOwner === 'opponent', defenderOwner, s, 'grave');
+          if (canSend) candidateSkills.push({ skId, slotIndex: sIdx, skillIndex: skIdx });
         });
       }
     });
@@ -302,13 +330,16 @@
       root.addLog(`[Doble lanzamiento] Lanzamiento de dados: Jugador sacó <strong>${pRoll}</strong>, Oponente sacó <strong>${oRoll}</strong>.`, 'var(--accent-cyan)');
     }
 
-    if (pRoll > oRoll) {
+    // Quien gana roba 2 por efecto de Skill: Deida (SP136) y Void-oh (SP308) lo impiden
+    const pBlocked = typeof root.isDrawBySkillBlocked === 'function' && root.isDrawBySkillBlocked('player', 2);
+    const oBlocked = typeof root.isDrawBySkillBlocked === 'function' && root.isDrawBySkillBlocked('opponent', 2);
+    if (pRoll > oRoll && !pBlocked) {
       // Jugador roba 2
       for (let i = 0; i < 2; i++) {
         if (playtestState.deck.length > 0) playtestState.hand.push(playtestState.deck.shift());
       }
       if (typeof root.addLog === 'function') root.addLog(`[Doble lanzamiento] ¡Jugador obtuvo el resultado más alto y robó 2 cartas!`, 'var(--accent-purple)');
-    } else if (oRoll > pRoll) {
+    } else if (oRoll > pRoll && !oBlocked) {
       // Oponente roba 2
       for (let i = 0; i < 2; i++) {
         if (playtestState.opponentDeck.length > 0) playtestState.opponentHand.push(playtestState.opponentDeck.shift());
@@ -402,7 +433,7 @@
     return !usedList.includes('BBX-SP323') && !usedList.includes('Fundición');
   }
 
-  function executeFundicionSP323(owner = 'player') {
+  function executeFundicionSP323(owner = 'player', askAdd = false) {
     if (!canActivateFundicionSP323(owner)) return false;
     const isPlayer = (owner === 'player');
     const oppDeck = isPlayer ? playtestState.opponentDeck : playtestState.deck;
@@ -412,6 +443,7 @@
     const myHand = isPlayer ? playtestState.hand : playtestState.opponentHand;
     const usedList = isPlayer ? (playtestState.usedPerGameEffects = playtestState.usedPerGameEffects || []) : (playtestState.opponentUsedPerGameEffects = playtestState.opponentUsedPerGameEffects || []);
 
+    if (oppDeck.length === 0) return false;   // nada que enviar: no se activa ni se gasta
     usedList.push('BBX-SP323');
 
     // 1. Enviar las primeras 5 cartas del tope del deck del adversario al cementerio
@@ -426,36 +458,42 @@
       root.addLog(`[Fundición] Enviaste las primeras ${millCount} cartas del deck rival al cementerio: ${milled.join(', ')}.`, 'var(--accent-purple)');
     }
 
-    // 2. Agregar a tu mano desde deck o cementerio 1 Skill "Depósito secreto" (BBX-SP276)
-    let foundSource = null;
-    let foundIdx = myDeck.indexOf('BBX-SP276');
-    if (foundIdx !== -1) {
-      foundSource = 'deck';
-      myDeck.splice(foundIdx, 1);
-    } else {
-      foundIdx = myGrave.indexOf('BBX-SP276');
+    // 2. "entonces puedes" agregar a tu mano desde deck o cementerio 1 Skill "Depósito secreto" (BBX-SP306)
+    const addDeposito = () => {
+      let foundSource = null;
+      let foundIdx = myDeck.indexOf('BBX-SP306');
       if (foundIdx !== -1) {
-        foundSource = 'grave';
-        myGrave.splice(foundIdx, 1);
+        foundSource = 'deck';
+        myDeck.splice(foundIdx, 1);
+      } else {
+        foundIdx = myGrave.indexOf('BBX-SP306');
+        if (foundIdx !== -1) {
+          foundSource = 'grave';
+          myGrave.splice(foundIdx, 1);
+        }
       }
-    }
-
-    if (foundSource) {
-      myHand.push('BBX-SP276');
-      if (foundSource === 'deck' && typeof root.shuffleArray === 'function') root.shuffleArray(myDeck);
-      if (typeof root.addLog === 'function') {
-        root.addLog(`[Fundición] Agregaste <strong>Depósito secreto</strong> a tu mano desde tu ${foundSource === 'deck' ? 'deck' : 'cementerio'}.`, 'var(--accent-purple)');
+      if (foundSource) {
+        myHand.push('BBX-SP306');
+        if (foundSource === 'deck' && typeof root.shuffleArray === 'function') root.shuffleArray(myDeck);
+        if (typeof root.addLog === 'function') {
+          root.addLog(`[Fundición] Agregaste <strong>Depósito secreto</strong> a tu mano desde tu ${foundSource === 'deck' ? 'deck' : 'cementerio'}.`, 'var(--accent-purple)');
+        }
       }
+      if (typeof root.updatePlaytestView === 'function') root.updatePlaytestView();
+    };
+    const hayDeposito = myDeck.includes('BBX-SP306') || myGrave.includes('BBX-SP306');
+    if (askAdd && isPlayer && hayDeposito && typeof root.showContextMenu === 'function') {
+      root.showContextMenu({ clientX: 400, clientY: 300 }, [
+        { text: '🃏 Agregar "Depósito secreto" a tu mano', action: addDeposito },
+        { text: '❌ No agregar', action: () => { if (typeof root.updatePlaytestView === 'function') root.updatePlaytestView(); } }
+      ]);
+    } else {
+      addDeposito();
     }
-
-    if (typeof root.updatePlaytestView === 'function') root.updatePlaytestView();
     return true;
   }
 
-  // =========================================================================
-  // 9. BBX-SP324: Recalcular (Skill genérica) - OPD
-  // =========================================================================
-  function canActivateRecalcularSP324(owner = 'player') {
+function canActivateRecalcularSP324(owner = 'player') {
     if (typeof playtestState === 'undefined' || !playtestState) return false;
     const usedList = (owner === 'player') ? (playtestState.usedPerGameEffects || []) : (playtestState.opponentUsedPerGameEffects || []);
     return !usedList.includes('BBX-SP324') && !usedList.includes('Recalcular');
@@ -469,16 +507,17 @@
     const myHand = isPlayer ? playtestState.hand : playtestState.opponentHand;
     const usedList = isPlayer ? (playtestState.usedPerGameEffects = playtestState.usedPerGameEffects || []) : (playtestState.opponentUsedPerGameEffects = playtestState.opponentUsedPerGameEffects || []);
 
+    if (!myDeck.includes('BBX-SP301') && !myGrave.includes('BBX-SP301')) return false;   // sin Cuenta atrás: no se activa ni se gasta
     usedList.push('BBX-SP324');
 
-    // 1. Agregar "Cuenta atrás" (BBX-SP310) desde deck o cementerio a la mano
+    // 1. Agregar "Cuenta atrás" (BBX-SP301) desde deck o cementerio a la mano
     let foundSource = null;
-    let foundIdx = myDeck.indexOf('BBX-SP310');
+    let foundIdx = myDeck.indexOf('BBX-SP301');
     if (foundIdx !== -1) {
       foundSource = 'deck';
       myDeck.splice(foundIdx, 1);
     } else {
-      foundIdx = myGrave.indexOf('BBX-SP310');
+      foundIdx = myGrave.indexOf('BBX-SP301');
       if (foundIdx !== -1) {
         foundSource = 'grave';
         myGrave.splice(foundIdx, 1);
@@ -486,15 +525,21 @@
     }
 
     if (foundSource) {
-      myHand.push('BBX-SP310');
+      myHand.push('BBX-SP301');
       if (foundSource === 'deck' && typeof root.shuffleArray === 'function') root.shuffleArray(myDeck);
       if (typeof root.addLog === 'function') {
         root.addLog(`[Recalcular] Agregaste <strong>Cuenta atrás</strong> a tu mano desde tu ${foundSource === 'deck' ? 'deck' : 'cementerio'}.`, 'var(--accent-purple)');
       }
     }
 
-    // Registrar flag para avanzar turnos en 4 al final del turno si se activó Cuenta atrás
-    playtestState.recalcularSP324ActiveThisTurn = true;
+    // Si durante este turno activaste Cuenta atrás: adelanta su contador en 4 al final de este turno
+    const cdList = playtestState.cuentaAtrasList || [];
+    const cdActivadas = cdList.filter(cd => cd.activator === owner && cd.activatedTurn === (playtestState.turnCount || 1));
+    if (cdActivadas.length > 0) {
+      cdActivadas.forEach(cd => { cd.pendingAdvance = (cd.pendingAdvance || 0) + 4; });
+      playtestState.recalcularSP324ActiveThisTurn = true;
+      if (typeof root.addLog === 'function') root.addLog(`[Recalcular] Activaste Cuenta atrás este turno: su contador se adelantará 4 turnos al final de este turno.`, 'var(--accent-purple)');
+    }
 
     if (typeof root.updatePlaytestView === 'function') root.updatePlaytestView();
     return true;
@@ -842,6 +887,8 @@
       const dIdx = myDeck.indexOf(chosenId);
       if (dIdx !== -1) myDeck.splice(dIdx, 1);
       myGrave.push(chosenId);
+      if (isPlayer && typeof root.checkAndTriggerFulgorOfensivo === 'function') root.checkAndTriggerFulgorOfensivo(chosenId);
+      if (typeof root.checkAndTriggerDragoFulgor === 'function') root.checkAndTriggerDragoFulgor(chosenId, owner);
       if (typeof root.addLog === 'function') {
         root.addLog(`[Efecto Haruka SP331] Enviaste <strong>${root.cardsDatabase[chosenId].nombre}</strong> de tu deck al cementerio.`, 'var(--accent-purple)');
       }

@@ -624,7 +624,7 @@
       if (eventType === 'prevent_shuffle_skills') {
         const { hand } = context;
         // Si el jugador intenta barajar skills de la IA, descartar Ryu-chan SP180 para proteger
-        if (hand && hand.includes('BBX-SP180')) {
+        if (hand && hand.includes('BBX-SP180') && !(typeof isCharacterHandEffectBlocked === 'function' && isCharacterHandEffectBlocked('opponent'))) { // Ahogarse
           return { type: 'discard_ryu_chan_protect', cardId: 'BBX-SP180', handIndex: hand.indexOf('BBX-SP180') };
         }
       }

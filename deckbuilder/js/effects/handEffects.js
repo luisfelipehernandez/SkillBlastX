@@ -122,20 +122,7 @@
         }
       },
 
-      // Búsqueda (BBX-SP315)
-      'BBX-SP315': (index, owner = 'player', opts = {}, cb = null) => {
-        return typeof executeBusquedaSP315 === 'function' && executeBusquedaSP315(owner, -1, -1, true);
-      },
-
-      // Fundición (BBX-SP323)
-      'BBX-SP323': (index, owner = 'player', opts = {}, cb = null) => {
-        return typeof executeFundicionSP323 === 'function' && executeFundicionSP323(owner);
-      },
-
-      // Recalcular (BBX-SP324)
-      'BBX-SP324': (index, owner = 'player', opts = {}, cb = null) => {
-        return typeof executeRecalcularSP324 === 'function' && executeRecalcularSP324(owner);
-      },
+      // Fundición (BBX-SP323) y Recalcular (BBX-SP324): Skills portadas, no se activan desde la mano.
 
       // Eishet (BBX-SP326)
       'BBX-SP326': (index, owner = 'player', opts = {}, cb = null) => {

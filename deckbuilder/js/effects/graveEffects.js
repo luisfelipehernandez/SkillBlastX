@@ -119,8 +119,17 @@
           return typeof checkAndTriggerDesdeLaSombraOpponent === 'function' && checkAndTriggerDesdeLaSombraOpponent(cardId);
         }
       },
-      'BBX-SP141': (cardId, owner, ctx) => typeof checkAndTriggerPapas === 'function' && checkAndTriggerPapas(cardId, owner, ctx),
-      'BBX-SP147': (cardId, owner, ctx) => typeof checkAndTriggerRepresalia === 'function' && checkAndTriggerRepresalia(cardId, true, owner, ctx),
+      // Papas: solo si se pierde en una BATALLA (no si la envía un efecto)
+      'BBX-SP141': (cardId, owner, ctx) => {
+        if (ctx && (ctx.byEffect || ctx.sourceOwner || ctx.reasonOwner)) return false;
+        return typeof checkAndTriggerPapas === 'function' && checkAndTriggerPapas(cardId, owner, ctx);
+      },
+      // Represalia: solo si la envía el efecto de una carta del ADVERSARIO
+      'BBX-SP147': (cardId, owner, ctx) => {
+        const src = ctx && (ctx.sourceOwner || ctx.reasonOwner);
+        if (src && src === owner) return false;
+        return typeof checkAndTriggerRepresalia === 'function' && checkAndTriggerRepresalia(cardId, true, owner, ctx);
+      },
       'BBX-SP159': (cardId, owner, ctx) => typeof checkAndTriggerKatshi159 === 'function' && checkAndTriggerKatshi159(cardId, owner, ctx),
       'BBX-SP162': (cardId, owner, ctx) => typeof checkAndTriggerFulgorOfensivo === 'function' && checkAndTriggerFulgorOfensivo(cardId, owner, ctx),
       'BBX-SP191': (cardId, owner, ctx) => typeof checkAndTriggerPlanDeSupervivencia === 'function' && checkAndTriggerPlanDeSupervivencia(cardId, owner, ctx),
@@ -157,7 +166,12 @@
       },
       'BBX-SP291': (cardId, owner, ctx) => typeof checkAndTriggerEscape === 'function' && checkAndTriggerEscape(cardId, owner, ctx),
       'BBX-SP292': (cardId, owner, ctx) => typeof checkAndTriggerDesvelo === 'function' && checkAndTriggerDesvelo(cardId, owner, ctx),
-      'BBX-SP300': (cardId, owner, ctx) => typeof checkAndTriggerHoraDelTe === 'function' && checkAndTriggerHoraDelTe(cardId, owner, ctx),
+      // Hora del té: solo si la envía el efecto de una carta del ADVERSARIO
+      'BBX-SP300': (cardId, owner, ctx) => {
+        const src = ctx && (ctx.sourceOwner || ctx.reasonOwner);
+        if (src && src === owner) return false;
+        return typeof checkAndTriggerHoraDelTe === 'function' && checkAndTriggerHoraDelTe(cardId, owner, ctx);
+      },
       'BBX-SP303': (cardId, owner, ctx) => typeof checkAndTriggerDragoFulgor === 'function' && checkAndTriggerDragoFulgor(cardId, owner, ctx),
       'BBX-SP310': (cardId, owner, ctx) => typeof checkAndTriggerHoloescudo === 'function' && checkAndTriggerHoloescudo(cardId, owner, ctx),
       'BBX-SP375': (cardId, owner, ctx) => typeof checkAndTriggerDescifrarRutaSP375 === 'function' && checkAndTriggerDescifrarRutaSP375(cardId, owner, ctx, ctx ? ctx.testOptions : {}),
@@ -172,8 +186,33 @@
    * @param {'player'|'opponent'} owner - Dueño de la carta enviada
    * @param {object} context - Metadatos adicionales (fromZone, isEquipped, slotIndex, etc.)
    */
+  const HAND_OR_DECK_ONLY = new Set(['BBX-SP081', 'BBX-SP087', 'BBX-SP088', 'BBX-SP094', 'BBX-SP140', 'BBX-SP144', 'BBX-SP156',
+    'BBX-SP170', 'BBX-SP203', 'BBX-SP329', 'BBX-SP363', 'BBX-SP402', 'BBX-SP407']);
+
+  // Skills de Tagero/Roy cuyo texto dice "si esta carta es enviada al cementerio DESDE TU DECK": solo se activan si vienen del deck
+  // (no descartadas desde la mano, ni enviadas desde el campo por un efecto, ni perdidas por batalla).
+  const DECK_ONLY = new Set(['BBX-SP151', 'BBX-SP291', 'BBX-SP347', 'BBX-SP413', 'BBX-SP072']);
+
   function dispatchGraveTriggers(cardId, owner = 'player', context = {}) {
     if (!cardId) return false;
+
+    // Al borde (SP015): "si esta carta es enviada al cementerio DESDE TU MANO": no se activa si viene del deck, del campo o de una batalla.
+    if (cardId === 'BBX-SP015' && context &&
+        (context.isEquipped === true || (context.fromZone && context.fromZone !== 'hand') || context.reason === 'battle')) {
+      return false;
+    }
+
+    if (DECK_ONLY.has(cardId) && context &&
+        (context.isEquipped === true || (context.fromZone && context.fromZone !== 'deck') || context.reason === 'battle')) {
+      return false;
+    }
+
+    // Skills de Katherine cuyo texto dice "si esta carta es enviada al cementerio DESDE TU MANO O DECK":
+    // no se activan si estaban portadas en el campo (envío por efecto) ni si se perdieron por batalla.
+    if (HAND_OR_DECK_ONLY.has(cardId) && context &&
+        (context.isEquipped === true || context.fromZone === 'field' || context.fromZone === 'grave' || context.reason === 'battle')) {
+      return false;
+    }
 
     if (owner === 'opponent' && typeof playtestState !== 'undefined' && playtestState && playtestState.isOnlineMatch) {
       if (typeof MultiplayerEngine !== 'undefined' && MultiplayerEngine.isConnected() && typeof MultiplayerEngine.sendGraveTriggerToPeer === 'function' && (!MultiplayerEngine.isApplyingRemote || !MultiplayerEngine.isApplyingRemote())) {

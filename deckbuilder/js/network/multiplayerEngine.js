@@ -1359,10 +1359,6 @@ const MultiplayerEngine = (() => {
       addLog(`⚔️ 🌐 [Rival] <strong>${attackerCard ? attackerCard.nombre : oppSlot.character}</strong> declara un ataque contra tu <strong>${defenderCard ? defenderCard.nombre : playerSlot.character}</strong>.`, 'var(--accent-danger)');
     }
 
-    if (playerSlot && playerSlot.character === 'BBX-SP319' && typeof checkAndTriggerChiakoSP319AttackTarget === 'function') {
-      checkAndTriggerChiakoSP319AttackTarget('player', targetSlot, 'opponent');
-    }
-
     const resolveDefenderCombat = () => {
       const currOppSlot = playtestState.opponentSlots[attackerSlot];
       const currPlayerSlot = playtestState.slots[targetSlot];
@@ -1466,7 +1462,10 @@ const MultiplayerEngine = (() => {
       }
     };
 
-    if (typeof checkAndTriggerHelicaBenchSP335 === 'function') {
+    // Reacciones al ser objetivo de un ataque (Chiako SP319 con menú opcional y luego Helica SP335)
+    if (typeof checkAndTriggerAttackTargetReactions === 'function') {
+      checkAndTriggerAttackTargetReactions('player', playerSlot, runAlterarPactoStep);
+    } else if (typeof checkAndTriggerHelicaBenchSP335 === 'function') {
       checkAndTriggerHelicaBenchSP335('player', playerSlot, runAlterarPactoStep);
     } else {
       runAlterarPactoStep();
