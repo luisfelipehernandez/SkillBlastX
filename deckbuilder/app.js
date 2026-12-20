@@ -2744,6 +2744,7 @@ function toggleTurnOwner(isOnlineEndTurn = false) {
         {
           text: "⚡ Activar Ascenso arcano (Añadir 1 Haruka Avanzada desde tu deck)",
           action: () => {
+            if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed('player');   // Resaca SP346: usó el efecto de una Skill en su cementerio
             playtestState.ascensoArcanoCountThisTurn--;
             if (harukasEnDeck.length === 0) {
               addLog(`[Efecto Ascenso arcano] No tienes Personajes Avanzados de Haruka en tu deck para añadir a la mano.`, 'var(--text-muted)');
@@ -2806,6 +2807,7 @@ function toggleTurnOwner(isOnlineEndTurn = false) {
         {
           text: "⚡ Activar Descanso (Añadir 1 Personaje Nara desde tu deck o cementerio)",
           action: () => {
+            if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed('player');   // Resaca SP346: usó el efecto de una Skill en su cementerio
             playtestState.descansoCountThisTurn--;
             if (totalOptions.length === 0) {
               addLog(`[Efecto Descanso] No tienes ningún Personaje Nara en tu deck ni en tu cementerio para añadir a la mano.`, 'var(--text-muted)');
@@ -2868,6 +2870,7 @@ function toggleTurnOwner(isOnlineEndTurn = false) {
         {
           text: "⚡ [RIVAL] Activar Descanso (Añadir 1 Personaje Nara de deck o cementerio)",
           action: () => {
+            if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed('opponent');   // Resaca SP346: usó el efecto de una Skill en su cementerio
             playtestState.opponentDescansoCountThisTurn--;
             if (oppTotalOptions.length === 0) {
               addLog(`[Rival Descanso] El oponente no tiene Personajes Nara en su deck ni cementerio.`, 'var(--text-muted)');
@@ -3060,6 +3063,7 @@ function toggleTurnOwner(isOnlineEndTurn = false) {
         {
           text: "⚡ Activar Apagón (Recuperar 1 Katherine y 1 Skill Katherine del cementerio)",
           action: () => {
+            if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed('player');   // Resaca SP346: usó el efecto de una Skill en su cementerio
             playtestState.apagonCountThisTurn--;
             const charTargets = graveChars.map(id => ({ id, owner: 'player' }));
             openCardChooserModal(charTargets, "Apagón: Selecciona 1 Personaje Katherine de tu cementerio", (chosenCharIdx) => {
@@ -3131,6 +3135,7 @@ function toggleTurnOwner(isOnlineEndTurn = false) {
         {
           text: "⚡ [RIVAL] Activar Apagón (Recuperar 1 Katherine y 1 Skill Katherine del cementerio)",
           action: () => {
+            if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed('opponent');   // Resaca SP346: usó el efecto de una Skill en su cementerio
             playtestState.opponentApagonCountThisTurn--;
             const chooserTargets = oppGraveChars.map(id => ({ id, owner: 'opponent' }));
             openCardChooserModal(chooserTargets, "[Rival] Apagón: Selecciona 1 Personaje Katherine del cementerio rival", (chosenCharIdx) => {
@@ -3341,6 +3346,7 @@ function toggleTurnOwner(isOnlineEndTurn = false) {
       }
 
       const chooserTargets = playerEligibleCards.map(id => ({ id, owner: 'player' }));
+      if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed('player');   // Resaca SP346: usó el efecto de una Skill en su cementerio
       openCardChooserModal(chooserTargets, "Desertar (SP293): Tu adversario selecciona 1 carta de tu cementerio", (chosenIdx) => {
         const chosenCardId = playerEligibleCards[chosenIdx];
         const cardName = cardsDatabase[chosenCardId] ? cardsDatabase[chosenCardId].nombre : chosenCardId;
@@ -3401,6 +3407,7 @@ function toggleTurnOwner(isOnlineEndTurn = false) {
       }
 
       const chooserTargets = oppEligibleCards.map(id => ({ id, owner: 'opponent' }));
+      if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed('opponent');   // Resaca SP346: usó el efecto de una Skill en su cementerio
       openCardChooserModal(chooserTargets, "[Rival] Desertar (SP293): Selecciona 1 carta del cementerio del rival", (chosenIdx) => {
         const chosenCardId = oppEligibleCards[chosenIdx];
         const cardName = cardsDatabase[chosenCardId] ? cardsDatabase[chosenCardId].nombre : chosenCardId;
@@ -3582,6 +3589,7 @@ function toggleTurnOwner(isOnlineEndTurn = false) {
       {
         text: "✊ Activar ¡Reagrupar! (Añadir 1 Personaje desde tu deck)",
         action: () => {
+          if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed('player');   // Resaca SP346: usó el efecto de una Skill en su cementerio
           const personajesEnDeck = playtestState.deck.filter(id => cardsDatabase[id].tipo === 'Personaje');
           if (personajesEnDeck.length === 0) {
             addLog(`[Efecto ¡Reagrupar!] No tienes personajes en tu deck para añadir a la mano.`, 'var(--text-muted)');
@@ -5998,6 +6006,7 @@ function checkAumentarVigorSP417StartTurnPlayer(nextCallback = null) {
     {
       text: "⚡ Activar Aumentar vigor (SP417) desde el Cementerio",
       action: () => {
+        if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed('player');   // Resaca SP346: usó el efecto de una Skill en su cementerio
         executeAumentarVigorSP417('player', {}, (success) => {
           if (typeof nextCallback === 'function') nextCallback();
         });
@@ -24406,6 +24415,7 @@ function checkAndTriggerTodaviaNo() {
     {
       text: "✊ Activar \"Todavía no\" (Recuperar a la mano)",
       action: () => {
+        if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed('player');   // Resaca SP346: usó el efecto de una Skill en su cementerio
         const idx = playtestState.grave.indexOf('BBX-SP020');
         if (idx !== -1) {
           playtestState.hand.push(playtestState.grave.splice(idx, 1)[0]);
@@ -24709,7 +24719,7 @@ function checkAndTriggerColgante(skillId, owner = 'player', ctx = {}, testOption
   const items = [
     {
       text: "✊ Activar Colgante: Rival roba 2 y añades 1 Marina de tu deck",
-      action: () => executeColgante()
+      action: () => { if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed(owner); return executeColgante(); }
     },
     {
       text: "💥 No activar efecto de Colgante",
@@ -24754,6 +24764,7 @@ function checkAndTriggerSupportPlan(skillId) {
     {
       text: "✊ Activar Plan de apoyo (Buscar Sophia o Bao)",
       action: () => {
+        if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed('player');   // Resaca SP346: usó el efecto de una Skill en su cementerio
         // Selector interactivo de copias de Sophia/Bao del mazo
         openCardChooserModal(targetIdsInDeck, "Selecciona 1 personaje Sophia o Bao de tu deck", (chosenIdx) => {
           const chosenId = targetIdsInDeck[chosenIdx];
@@ -24795,6 +24806,7 @@ function checkAndTriggerPlanDeSupervivencia(skillId) {
     {
       text: "✊ Activar Plan de supervivencia (Añadir 1 Personaje Katshi o Sophia desde tu deck)",
       action: () => {
+        if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed('player');   // Resaca SP346: usó el efecto de una Skill en su cementerio
         const currentEligible = playtestState.deck.filter(isKatshiOrSophia);
         if (currentEligible.length === 0) {
           addLog(`[Efecto Plan de supervivencia] No quedan personajes "Katshi" o "Sophia" en tu deck.`, 'var(--text-muted)');
@@ -24856,6 +24868,7 @@ function checkAndTriggerTorbellino(skillId, isEquipped = true) {
     {
       text: "🌪️ Activar Torbellino (Enviar 1 Skill propia de Marina del deck al cementerio)",
       action: () => {
+        if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed('player');   // Resaca SP346: usó el efecto de una Skill en su cementerio
         const chooserTargets = eligibleSkills.map(item => ({ id: item.id, owner: 'player' }));
         openCardChooserModal(chooserTargets, "Torbellino: Selecciona 1 Skill propia de Marina para enviar al cementerio", (chosenIdx) => {
           const target = eligibleSkills[chosenIdx];
@@ -24931,6 +24944,7 @@ function checkAndTriggerTorbellinoOpponent(skillId, isEquipped = true) {
     {
       text: "🌪️ Activar Torbellino del Rival (Enviar 1 Skill de Marina de su deck al cementerio)",
       action: () => {
+        if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed('opponent');   // Resaca SP346: usó el efecto de una Skill en su cementerio
         const chooserTargets = eligibleSkills.map(item => ({ id: item.id, owner: 'opponent' }));
         openCardChooserModal(chooserTargets, "Torbellino Rival: Selecciona 1 Skill de Marina para enviar al cementerio", (chosenIdx) => {
           const target = eligibleSkills[chosenIdx];
@@ -24988,6 +25002,7 @@ function checkAndTriggerLiberarEstatica(cardId) {
     {
       text: "⚡ Activar Liberar estática: Portar a Tagero y barajar 3 cartas del cementerio al deck",
       action: () => {
+        if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed('player');   // Resaca SP346: usó el efecto de una Skill en su cementerio
         const executeEquipAndShuffle = (targetSlotIdx) => {
           const gIdx = playtestState.grave.lastIndexOf('BBX-SP195');
           if (gIdx === -1) {
@@ -25079,6 +25094,7 @@ function checkAndTriggerExplosionTrueno(slotIndex, skillId) {
     {
       text: `✊ Activar "¡Explosión trueno!" (Atacar consecutivamente de forma inmediata)`,
       action: () => {
+        if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed('player');   // Resaca SP346: usó el efecto de una Skill en su cementerio
         // Incrementar ataques máximos y declarados
         slot.maxAttacks = (slot.maxAttacks || 1) + 1;
         slot.attacksDeclared = (slot.attacksDeclared || 0) + 1;
@@ -25117,6 +25133,7 @@ function checkAndTriggerDesechos(skillId) {
     {
       text: '✊ Activar "Desechos" (Recuperar 1 Personaje del Cementerio)',
       action: () => {
+        if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed('player');   // Resaca SP346: usó el efecto de una Skill en su cementerio
         openCardChooserModal(personajesEnCementerio, "Selecciona 1 personaje de tu cementerio para agregar a tu mano", (chosenIdx) => {
           const chosenId = personajesEnCementerio[chosenIdx];
           const idxInGrave = playtestState.grave.indexOf(chosenId);
@@ -25175,7 +25192,7 @@ function checkAndTriggerSplash(skillId, owner = 'player', ctx = {}, testOptions 
     },
     {
       text: '✊ Activar "¡Splash!" (Robar 1 carta)',
-      action: () => executeDraw()
+      action: () => { if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed(owner); return executeDraw(); }
     }
   ];
 
@@ -25185,6 +25202,7 @@ function checkAndTriggerSplash(skillId, owner = 'player', ctx = {}, testOptions 
 
 function checkAndTriggerArremetida(skillId) {
   if (skillId !== 'BBX-SP035') return;
+  if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed('player');   // Resaca SP346: usó el efecto de una Skill en su cementerio
 
   let msg = "[Efecto Arremetida] Enviado al cementerio por batalla: ";
   
@@ -25210,6 +25228,7 @@ function checkAndTriggerArremetida(skillId) {
 
 function checkAndTriggerCargaSorpresa(skillId) {
   if (skillId !== 'BBX-SP048') return;
+  if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed('player');   // Resaca SP346: usó el efecto de una Skill en su cementerio
 
   // Encontrar todas las copias de BBX-SP021 (¡Explosión trueno!) en el cementerio
   let count = 0;
@@ -25262,6 +25281,7 @@ function checkAndTriggerPeligroInminente(skillId) {
       {
         text: "✊ Activar Peligro inminente (Añadir 1 copia a la mano)",
         action: () => {
+          if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed('player');   // Resaca SP346: usó el efecto de una Skill en su cementerio
           const idx = playtestState.deck.indexOf('BBX-SP049');
           if (idx !== -1) {
             playtestState.hand.push(playtestState.deck.splice(idx, 1)[0]);
@@ -25287,6 +25307,7 @@ function checkAndTriggerPeligroInminente(skillId) {
       {
         text: "✊ Activar Peligro inminente: Añadir 1 copia a la mano",
         action: () => {
+          if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed('player');   // Resaca SP346: usó el efecto de una Skill en su cementerio
           const idx = playtestState.deck.indexOf('BBX-SP049');
           if (idx !== -1) {
             playtestState.hand.push(playtestState.deck.splice(idx, 1)[0]);
@@ -25300,6 +25321,7 @@ function checkAndTriggerPeligroInminente(skillId) {
       {
         text: "✊ Activar Peligro inminente: Añadir 2 copias a la mano",
         action: () => {
+          if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed('player');   // Resaca SP346: usó el efecto de una Skill en su cementerio
           // Extraer 2 copias
           let count = 0;
           for (let i = 0; i < 2; i++) {
@@ -25338,6 +25360,7 @@ function checkAndTriggerRomperElPiso(skillId) {
     return;
   }
 
+  if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed('player');   // Resaca SP346: usó el efecto de una Skill en su cementerio
   addLog(`[Efecto Romper el piso] ¡Se activó su efecto obligatorio de descarte en el campo!`, 'var(--accent-purple)');
 
   // Filtrar personajes del jugador con Skills equipadas
@@ -25439,6 +25462,7 @@ function checkAndTriggerEstrategia(skillId) {
     {
       text: "✊ Activar Estrategia (Mandar \"Táctica\" al cementerio)",
       action: () => {
+        if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed('player');   // Resaca SP346: usó el efecto de una Skill en su cementerio
         openCardChooserModal(tacticasEnDeck, "Efecto de Estrategia: Selecciona la copia de Táctica a enviar al cementerio", (chosenIdx) => {
           const chosenId = tacticasEnDeck[chosenIdx];
           const idxInDeck = playtestState.deck.indexOf(chosenId);
@@ -25492,6 +25516,7 @@ function checkAndTriggerReflejo(skillId) {
     {
       text: '✊ Activar "Reflejo del pasado" (Añadir 1 copia del deck)',
       action: () => {
+        if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed('player');   // Resaca SP346: usó el efecto de una Skill en su cementerio
         openCardChooserModal(copiasEnDeck, "Efecto de Reflejo del pasado: Selecciona la copia de tu deck a añadir a tu mano", (chosenIdx) => {
           const idxInDeck = playtestState.deck.indexOf('BBX-SP036');
           if (idxInDeck !== -1) {
@@ -33890,6 +33915,7 @@ function sendFromDeckToGrave(cardId, reasonOwner = 'player') {
         {
           text: "⚡ Activar Malfuncionamiento (Barajar hasta 2 cartas del cementerio al deck)",
           action: () => {
+            if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed('player');   // Resaca SP346: usó el efecto de una Skill en su cementerio
             const maxQty = Math.min(2, eligibleGrave.length);
             const chooserTargets = eligibleGrave.map(id => ({ id, owner: 'player' }));
             openUpToMultiCardChooserModal(chooserTargets, `Malfuncionamiento: Selecciona hasta ${maxQty} cartas de tu cementerio para barajar`, maxQty, (chosenIndices) => {
@@ -33931,6 +33957,7 @@ function sendFromDeckToGrave(cardId, reasonOwner = 'player') {
       {
         text: "✊ Activar ¡Boom! (Añadir a la mano)",
         action: () => {
+          if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed('player');   // Resaca SP346: usó el efecto de una Skill en su cementerio
           const gIdx = playtestState.grave.indexOf('BBX-SP006');
           if (gIdx !== -1) {
             playtestState.grave.splice(gIdx, 1);
@@ -33964,6 +33991,7 @@ function sendFromDeckToGrave(cardId, reasonOwner = 'player') {
         {
           text: "✊ Activar Cambio de fuego (Robar 2 cartas)",
           action: () => {
+            if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed('player');   // Resaca SP346: usó el efecto de una Skill en su cementerio
             drawCard('skill');
             drawCard('skill');
             addLog(`[Efecto Cambio de fuego] Se activó al ser enviado del deck al cementerio: Robaste 2 cartas de tu deck.`, 'var(--accent-purple)');
@@ -34012,6 +34040,7 @@ function sendFromDeckToGrave(cardId, reasonOwner = 'player') {
           {
             text: "✊ Activar efecto de Re-calentar",
             action: () => {
+              if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed('player');   // Resaca SP346: usó el efecto de una Skill en su cementerio
               openCardChooserModal(targets, "Efecto de Re-calentar: Selecciona 1 personaje de 'Roy'", (chosenIdx) => {
                 const chosenItem = targets[chosenIdx];
                 const chosenId = chosenItem.id;
@@ -34092,6 +34121,7 @@ function sendFromDeckToGrave(cardId, reasonOwner = 'player') {
         {
           text: "✊ Activar Maniobra de fuego (portarla a un Personaje Roy y enviar 3 cartas del deck al cementerio)",
           action: () => {
+            if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed('player');   // Resaca SP346: usó el efecto de una Skill en su cementerio
             if (eligibleSlots.length === 1) {
               equipAndMill(eligibleSlots[0].slotIndex);
             } else {
@@ -34189,6 +34219,7 @@ function checkAndTriggerContraofensiva(cardId) {
     {
       text: "✊ Activar Contraofensiva (Equipar a un personaje y ganar 2 ataques)",
       action: () => {
+        if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed('player');   // Resaca SP346: usó el efecto de una Skill en su cementerio
         const slotsWithCharacters = [];
         playtestState.slots.forEach((s, idx) => {
           if (s.character) {
@@ -39060,6 +39091,7 @@ function checkAndTriggerAlBorde(cardId) {
       items.push({
         text: `✊ Activar y equipar a ${charCard.nombre} (Slot ${slotIdx + 1})`,
         action: () => {
+          if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed('player');   // Resaca SP346: usó el efecto de una Skill en su cementerio
           // Sacar del cementerio y equipar al personaje en campo
           const gIdx = playtestState.grave.indexOf('BBX-SP015');
           if (gIdx !== -1) {
@@ -40793,6 +40825,7 @@ function checkAndTriggerHackeo(cardId) {
     {
       text: "✊ Activar Hackeo (Declarar 1 Skill y descartar del deck rival)",
       action: () => {
+        if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed('player');   // Resaca SP346: usó el efecto de una Skill en su cementerio
         const allUniqueSkills = Object.values(cardsDatabase)
           .filter(c => c.tipo === 'Skill')
           .sort((a, b) => a.nombre.localeCompare(b.nombre));
@@ -40850,6 +40883,7 @@ function checkAndTriggerFervor(cardId) {
     {
       text: "✊ Activar Fervor: Revelar 3 cartas del tope y añadir Skills de Katherine",
       action: () => {
+        if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed('player');   // Resaca SP346: usó el efecto de una Skill en su cementerio
         const topQty = Math.min(3, playtestState.deck.length);
         const revealedIds = playtestState.deck.slice(0, topQty);
 
@@ -41018,6 +41052,7 @@ function checkAndTriggerConcentrarFuego(cardId) {
     {
       text: "✊ Activar Concentrar fuego (Equipar Skill propia de Roy desde tu deck)",
       action: () => {
+        if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed('player');   // Resaca SP346: usó el efecto de una Skill en su cementerio
         const currentEligibleSkills = playtestState.deck.filter(isRoySkill);
         if (currentEligibleSkills.length === 0) {
           addLog(`[Efecto Concentrar fuego] Ya no quedan Skills propias de Roy en tu deck.`, 'var(--text-muted)');
@@ -41093,6 +41128,7 @@ function checkAndTriggerCrimenNocturno(cardId) {
     {
       text: "✊ Activar Crimen nocturno (Añadir 1 Personaje Tagero)",
       action: () => {
+        if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed('player');   // Resaca SP346: usó el efecto de una Skill en su cementerio
         const currentOptions = [];
         if (!isInmovilizarActiveNow()) playtestState.deck.forEach((id, idx) => {
           if (isTagero(id)) {
@@ -41194,6 +41230,7 @@ function checkAndTriggerAlmacenamientoFallido(cardId, fromZone = 'hand') {
     {
       text: `✊ Activar Almacenamiento fallido (Barajar hasta ${katherineCount} Skill(s))`,
       action: () => {
+        if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed('player');   // Resaca SP346: usó el efecto de una Skill en su cementerio
         const currentEligible = getAvailableSkillsInGraves();
         if (currentEligible.length === 0) {
           addLog(`[Efecto Almacenamiento fallido] Ya no quedan Skills en los cementerios.`, 'var(--text-muted)');
@@ -41381,6 +41418,7 @@ function checkAndTriggerFulgorOfensivo(cardId) {
     items.push({
       text: `✊ Activar y equipar a ${hItem.name} (Slot ${hItem.index + 1})`,
       action: () => {
+        if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed('player');   // Resaca SP346: usó el efecto de una Skill en su cementerio
         if (playtestState.usedGlobalEffects.includes('Fulgor ofensivo')) {
           addLog(`[Efecto Fulgor ofensivo] Ya se usó su efecto este turno.`, 'var(--text-muted)');
           updatePlaytestView();
@@ -41434,6 +41472,7 @@ function checkAndTriggerEspiralDigital(cardId, fromZone) {
     {
       text: "⚡ Activar Espiral digital (Barajar 1 Skill del rival a su deck)",
       action: () => {
+        if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed('player');   // Resaca SP346: usó el efecto de una Skill en su cementerio
         const executeShuffle = (selected) => {
           const oSlot = playtestState.opponentSlots[selected.slotIndex];
           if (!oSlot || !oSlot.skills) {
@@ -41520,6 +41559,7 @@ function checkAndTriggerBolaDeFuego(cardId, fromZone) {
     {
       text: "🔥 Activar Bola de fuego (Conceder hasta 2 ataques a 1 Katherine)",
       action: () => {
+        if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed('player');   // Resaca SP346: usó el efecto de una Skill en su cementerio
         if (katherineSlots.length === 1) {
           applyBuff(katherineSlots[0]);
         } else {
@@ -41619,6 +41659,7 @@ function checkAndTriggerTareaNocturnaSP363(cardId, fromZone = 'deck', owner = 'p
     {
       text: `🃏 Activar Tarea nocturna (Robar ${katherineCount} carta(s) por ${katherineCount} Katherine)`,
       action: () => {
+        if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed(owner);   // Resaca SP346: usó el efecto de una Skill en su cementerio
         if (!playtestState.usedGlobalEffects) playtestState.usedGlobalEffects = [];
         playtestState.usedGlobalEffects.push('Tarea nocturna');
 
@@ -41802,6 +41843,7 @@ function checkAndTriggerEncargoSP402(cardId, fromZone = 'deck', owner = 'player'
     {
       text: `📦 Activar Encargo (Robar 2 cartas y barajar 1 de tu mano al deck)`,
       action: () => {
+        if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed(owner);   // Resaca SP346: usó el efecto de una Skill en su cementerio
         executeEffect();
       }
     },
@@ -42073,6 +42115,7 @@ function checkAndTriggerTormentaDigitalSP407(cardId, fromZone = 'deck', owner = 
     {
       text: "⚡ Activar Tormenta digital (Portar hasta 3 Skills de Katherine desde el cementerio)",
       action: () => {
+        if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed(owner);   // Resaca SP346: usó el efecto de una Skill en su cementerio
         chooseTargetAndSkills();
       }
     },
@@ -42366,6 +42409,7 @@ function checkAndTriggerFlamaCerteraSP413(cardId, fromZone = 'deck', owner = 'pl
     {
       text: "🔥 Activar Flama certera (Portar a Roy y barajar 1 Skill rival al deck)",
       action: () => {
+        if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed(owner);   // Resaca SP346: usó el efecto de una Skill en su cementerio
         chooseRoyAndExecute();
       }
     },
@@ -42532,6 +42576,7 @@ function checkAndTriggerRecursosSP404(owner = 'player', testOptions = {}, onDone
     {
       text: "📦 Activar Recursos (Jugar Personaje desde la Banca)",
       action: () => {
+        if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed(owner);   // Resaca SP346: usó el efecto de una Skill en su cementerio
         if (benchChars.length === 1) {
           executeRecursos(benchChars[0].benchIndex);
         } else {
@@ -44115,6 +44160,7 @@ function checkAndTriggerQuiebreSP234(cardId) {
     {
       text: "⚡ Activar ¡Quiebre! (Poner 1 Skill del rival en el fondo de su deck)",
       action: () => {
+        if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed('player');   // Resaca SP346: usó el efecto de una Skill en su cementerio
         if (oppTargetable.length === 1) {
           executeBottomDeck(oppTargetable[0]);
         } else {
@@ -44792,7 +44838,7 @@ function checkAndTriggerLlamarada(cardId, owner = 'player', ctx = {}, testOption
   const items = [
     {
       text: "✊ Activar ¡¿Llamarada?! (Moler 2 cartas del deck del oponente)",
-      action: () => executeMill()
+      action: () => { if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed(owner); return executeMill(); }
     },
     {
       text: "💥 No activar ¡¿Llamarada?!",
@@ -44894,6 +44940,7 @@ function checkAndTriggerEspiral(cardId, owner = 'player', ctx = {}, testOptions 
     {
       text: `✊ Activar ¡Espiral de fuego! (Enviar hasta ${katherineCount} Skill(s) al cementerio)`,
       action: () => {
+        if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed(owner);   // Resaca SP346: usó el efecto de una Skill en su cementerio
         const currentSkills = getEquippedSkills();
         if (currentSkills.length === 0) {
           if (typeof addLog === 'function') addLog(`${tag} Ya no hay Skills equipadas en el campo.`, 'var(--text-muted)');
@@ -44977,6 +45024,7 @@ function checkAndTriggerFirewall(cardId, owner = 'player', ctx = {}, testOptions
     {
       text: "✊ Activar Firewall (Añadir 1 Katherine del deck a la mano)",
       action: () => {
+        if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed(owner);   // Resaca SP346: usó el efecto de una Skill en su cementerio
         const chooserTargets = currentKatherines.map(item => ({ id: item.id, owner: 'player' }));
         openCardChooserModal(chooserTargets, "Firewall: Selecciona el Personaje Katherine a añadir a tu mano", (chosenIdx) => {
           executeSearch(currentKatherines[chosenIdx]);
@@ -45006,6 +45054,7 @@ function checkAndTriggerPresidioIncierto(cardId) {
 
   const idx = playtestState.grave.indexOf('BBX-SP095');
   if (idx !== -1) {
+    if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed('player');   // Resaca SP346: usó el efecto de una Skill en su cementerio
     playtestState.grave.splice(idx, 1);
     playtestState.deck.push('BBX-SP095');
     shuffleArray(playtestState.deck);
@@ -45031,6 +45080,7 @@ function checkAndTriggerConectarSistemaPlayer(cardId) {
     {
       text: "⚡ Activar Conectar sistema (Recuperar 1 de tu Cementerio)",
       action: () => {
+        if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed('player');   // Resaca SP346: usó el efecto de una Skill en su cementerio
         openUpToMultiCardChooserModal(eligibleGrave, "Conectar sistema: Selecciona exactamente 2 cartas de tu cementerio", 2, (chosenIndices) => {
           if (chosenIndices.length !== 2) {
             alert("Debes seleccionar exactamente 2 cartas.");
@@ -45085,6 +45135,7 @@ function checkAndTriggerConectarSistemaOpponent(cardId) {
     {
       text: "⚡ Activar Conectar sistema del Rival (Oponente recupera 1)",
       action: () => {
+        if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed('opponent');   // Resaca SP346: usó el efecto de una Skill en su cementerio
         openUpToMultiCardChooserModal(eligibleOppGrave.map(id => ({ id, owner: 'opponent' })), "Conectar sistema Rival: Selecciona exactamente 2 cartas de su cementerio", 2, (chosenIndices) => {
           if (chosenIndices.length !== 2) {
             alert("Debes seleccionar exactamente 2 cartas.");
@@ -45157,6 +45208,7 @@ function checkAndTriggerFulgorProminentePlayer(cardId) {
     {
       text: "⚡ Activar ¡Fulgor prominente! (Destruir 1 Skill portada)",
       action: () => {
+        if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed('player');   // Resaca SP346: usó el efecto de una Skill en su cementerio
         const chooserTargets = targetableSkills.map(item => {
           return {
             id: item.id,
@@ -45244,6 +45296,7 @@ function checkAndTriggerFulgorProminenteOpponent(cardId) {
     {
       text: "⚡ Activar ¡Fulgor prominente! del Rival (Rival destruye 1 Skill portada)",
       action: () => {
+        if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed('opponent');   // Resaca SP346: usó el efecto de una Skill en su cementerio
         const chooserTargets = targetableSkills.map(item => {
           return {
             id: item.id,
@@ -45319,6 +45372,7 @@ function checkAndTriggerDesdeLaSombraPlayer(cardId) {
     {
       text: "⚡ Activar Desde la sombra (Barajar 1 carta del cementerio al deck)",
       action: () => {
+        if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed('player');   // Resaca SP346: usó el efecto de una Skill en su cementerio
         const choices = [];
         playerGraveCards.forEach(id => choices.push({ id, owner: 'player', label: `"${cardsDatabase[id].nombre}" (Tu Cementerio)` }));
         opponentGraveCards.forEach(id => choices.push({ id, owner: 'opponent', label: `"${cardsDatabase[id].nombre}" (Cementerio Rival)` }));
@@ -45389,6 +45443,7 @@ function checkAndTriggerDesdeLaSombraOpponent(cardId) {
     {
       text: "⚡ Activar Desde la sombra del Rival (Rival baraja 1 carta del cementerio)",
       action: () => {
+        if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed('opponent');   // Resaca SP346: usó el efecto de una Skill en su cementerio
         const choices = [];
         playerGraveCards.forEach(id => choices.push({ id, owner: 'player', label: `"${cardsDatabase[id].nombre}" (Tu Cementerio)` }));
         opponentGraveCards.forEach(id => choices.push({ id, owner: 'opponent', label: `"${cardsDatabase[id].nombre}" (Cementerio Rival)` }));
@@ -45748,6 +45803,7 @@ function checkAndTriggerReflejoSiniestro(skillId) {
     {
       text: "🪞 Activar Reflejo siniestro (Enviar Reflejo del pasado al cementerio, robar 2 y poner 1 al tope)",
       action: () => {
+        if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed('player');   // Resaca SP346: usó el efecto de una Skill en su cementerio
         const freshIndex = playtestState.deck.indexOf('BBX-SP036');
         if (freshIndex === -1) {
           addLog(`[Reflejo siniestro] No queda ninguna copia de "Reflejo del pasado" en tu deck.`, 'var(--text-muted)');
@@ -45836,6 +45892,7 @@ function checkAndTriggerReflejoSiniestroOpponent(skillId) {
     {
       text: "🪞 [Rival] Activar Reflejo siniestro (Enviar Reflejo del pasado al cementerio, robar 2 y poner 1 al tope)",
       action: () => {
+        if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed('opponent');   // Resaca SP346: usó el efecto de una Skill en su cementerio
         const freshIndex = playtestState.opponentDeck.indexOf('BBX-SP036');
         if (freshIndex === -1) {
           addLog(`[Reflejo siniestro Rival] No queda ninguna copia de "Reflejo del pasado" en el deck rival.`, 'var(--text-muted)');
@@ -45954,6 +46011,7 @@ function checkAndTriggerRemembranza(cardId, owner = 'player', ctx = null) {
       items.push({
         text: `🃏 Activar Remembranza (Robar ${k} carta${k > 1 ? 's' : ''} de tu deck)`,
         action: () => {
+          if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed(owner);   // Resaca SP346: usó el efecto de una Skill en su cementerio
           if (playtestState.cannotDrawByEffectsThisTurn) {
             addLog(`[Efecto Remembranza] No puedes robar cartas por efectos este turno.`, 'var(--text-muted)');
             updatePlaytestView();
@@ -46028,6 +46086,7 @@ function checkAndTriggerEnergiaArcana(cardId) {
     {
       text: "⚡ Activar Energía arcana (Agregar 1 Personaje Avanzado Haruka del deck a la mano)",
       action: () => {
+        if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed('player');   // Resaca SP346: usó el efecto de una Skill en su cementerio
         const freshHarukas = playtestState.deck.filter(isHarukaAvanzada);
         if (freshHarukas.length === 0) {
           addLog(`[Efecto Energía arcana BBX-SP268] No quedan Personajes Avanzados de Haruka en tu deck.`, 'var(--text-muted)');
@@ -46088,6 +46147,7 @@ function checkAndTriggerEnergiaArcanaOpponent(cardId) {
     {
       text: "⚡ [Rival] Activar Energía arcana (Agregar 1 Personaje Avanzado Haruka del deck rival a la mano)",
       action: () => {
+        if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed('opponent');   // Resaca SP346: usó el efecto de una Skill en su cementerio
         const freshHarukas = playtestState.opponentDeck.filter(isHarukaAvanzada);
         if (freshHarukas.length === 0) {
           addLog(`[Efecto Energía arcana BBX-SP268 Rival] No quedan Personajes Avanzados de Haruka en el deck rival.`, 'var(--text-muted)');
@@ -46162,6 +46222,7 @@ function checkAndTriggerEscape(cardId, owner = 'player') {
       {
         text: "⚡ Activar ¡Escape! (Enviar al cementerio 1 Skill portada del adversario)",
         action: () => {
+          if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed(owner);   // Resaca SP346: usó el efecto de una Skill en su cementerio
           const freshTargetable = [];
           playtestState.opponentSlots.forEach((s, sIdx) => {
             if (s.character && s.skills) {
@@ -46251,6 +46312,7 @@ function checkAndTriggerEscape(cardId, owner = 'player') {
       {
         text: "⚡ [RIVAL] Activar ¡Escape! (Enviar al cementerio 1 Skill portada de tu campo)",
         action: () => {
+          if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed(owner);   // Resaca SP346: usó el efecto de una Skill en su cementerio
           const freshTargetable = [];
           playtestState.slots.forEach((s, sIdx) => {
             if (s.character && s.skills) {
@@ -46337,6 +46399,7 @@ function checkAndTriggerDesvelo(cardId, owner = 'player') {
       {
         text: "⚡ Activar Desvelo (Agregar 1 Personaje desde tu deck a tu mano)",
         action: () => {
+          if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed(owner);   // Resaca SP346: usó el efecto de una Skill en su cementerio
           const freshChars = [];
           playtestState.deck.forEach((id, idx) => {
             const c = cardsDatabase[id];
@@ -46388,6 +46451,7 @@ function checkAndTriggerDesvelo(cardId, owner = 'player') {
       {
         text: "⚡ [RIVAL] Activar Desvelo (Agregar 1 Personaje del deck rival a su mano)",
         action: () => {
+          if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed(owner);   // Resaca SP346: usó el efecto de una Skill en su cementerio
           const freshChars = [];
           playtestState.opponentDeck.forEach((id, idx) => {
             const c = cardsDatabase[id];
@@ -46486,6 +46550,7 @@ function checkAndTriggerVendavalTajante(skillId, isEquipped = true, owner = 'pla
     {
       text: "🌪️ Activar Vendaval tajante (Enviar hasta 2 Skills portadas al cementerio)",
       action: () => {
+        if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed(owner);   // Resaca SP346: usó el efecto de una Skill en su cementerio
         const freshTargetable = getTargetableSkills();
         if (freshTargetable.length === 0) {
           addLog(`[Efecto Vendaval tajante BBX-SP271] Ya no quedan Skills portadas elegibles en el campo.`, 'var(--text-muted)');
@@ -46571,6 +46636,7 @@ function checkAndTriggerVendavalTajanteOpponent(skillId, isEquipped = true, owne
     {
       text: "🌪️ [Rival] Activar Vendaval tajante (Enviar hasta 2 Skills portadas al cementerio)",
       action: () => {
+        if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed(owner);   // Resaca SP346: usó el efecto de una Skill en su cementerio
         const freshTargetable = getTargetableSkills();
         if (freshTargetable.length === 0) {
           addLog(`[Efecto Vendaval tajante BBX-SP271 Rival] Ya no quedan Skills portadas elegibles en el campo.`, 'var(--text-muted)');
@@ -46709,6 +46775,7 @@ function checkAndTriggerDesenfundar(skillId, isEquipped = true, owner = 'player'
     {
       text: "🃏 Activar ¡Desenfundar! (Robar 2 cartas de tu deck)",
       action: () => {
+        if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed(owner);   // Resaca SP346: usó el efecto de una Skill en su cementerio
         playtestState.desenfundarUsedThisTurn = true;
         const drawnNames = [];
         for (let i = 0; i < 2 && playtestState.deck.length > 0; i++) {
@@ -46760,6 +46827,7 @@ function checkAndTriggerDesenfundarOpponent(skillId, isEquipped = true, owner = 
     {
       text: "🃏 [Rival] Activar ¡Desenfundar! (Robar 2 cartas de su deck)",
       action: () => {
+        if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed(owner);   // Resaca SP346: usó el efecto de una Skill en su cementerio
         playtestState.opponentDesenfundarUsedThisTurn = true;
         const drawnNames = [];
         for (let i = 0; i < 2 && playtestState.opponentDeck.length > 0; i++) {
@@ -46819,6 +46887,7 @@ function checkAndTriggerTripleEstocada(skillId, isEquipped = true, owner = 'play
     {
       text: "🗡️ Activar Triple estocada (Hacer que 1 Personaje Lyna realice hasta 3 ataques este turno)",
       action: () => {
+        if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed(owner);   // Resaca SP346: usó el efecto de una Skill en su cementerio
         if (lynaSlots.length === 1) {
           applyToSlot(lynaSlots[0]);
         } else {
@@ -46876,6 +46945,7 @@ function checkAndTriggerTripleEstocadaOpponent(skillId, isEquipped = true, owner
     {
       text: "🗡️ [Rival] Activar Triple estocada (Hacer que 1 Personaje Lyna rival realice hasta 3 ataques este turno)",
       action: () => {
+        if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed(owner);   // Resaca SP346: usó el efecto de una Skill en su cementerio
         if (lynaSlots.length === 1) {
           applyToSlotOpp(lynaSlots[0]);
         } else {
@@ -46922,6 +46992,7 @@ function checkAndTriggerHoraDelTe(cardId, owner = 'player') {
       {
         text: "☕ Recuperar \"Hora del té\" a tu mano",
         action: () => {
+          if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed('player');   // Resaca SP346: usó el efecto de una Skill en su cementerio
           const idx = playtestState.grave.lastIndexOf('BBX-SP300');
           if (idx !== -1) {
             const recovered = playtestState.grave.splice(idx, 1)[0];
@@ -46950,6 +47021,7 @@ function checkAndTriggerHoraDelTe(cardId, owner = 'player') {
       {
         text: "☕ [Rival] Recuperar \"Hora del té\" a su mano",
         action: () => {
+          if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed('opponent');   // Resaca SP346: el rival usó el efecto de una Skill en su cementerio
           const idx = playtestState.opponentGrave.lastIndexOf('BBX-SP300');
           if (idx !== -1) {
             const recovered = playtestState.opponentGrave.splice(idx, 1)[0];
@@ -47000,6 +47072,7 @@ function checkAndTriggerDragoFulgor(cardId, owner = 'player') {
       {
         text: `🐉 Activar Drago-fulgor (Agregar 1 Ryu-chan de tu deck a tu mano)`,
         action: () => {
+          if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed(owner);   // Resaca SP346: usó el efecto de una Skill en su cementerio
           const chooserTargets = ryuChanInDeck.map(item => ({ id: item.id, owner: 'player', from: 'deck' }));
           openCardChooserModal(chooserTargets, "Drago-fulgor (SP303): Selecciona 1 Personaje Ryu-chan para agregar a tu mano", (chosenIdx) => {
             const chosen = ryuChanInDeck[chosenIdx];
@@ -47045,6 +47118,7 @@ function checkAndTriggerDragoFulgor(cardId, owner = 'player') {
       {
         text: `🐉 [Rival] Activar Drago-fulgor (Agregar 1 Ryu-chan de su deck a su mano)`,
         action: () => {
+          if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed(owner);   // Resaca SP346: usó el efecto de una Skill en su cementerio
           const chosen = ryuChanInOppDeck[0];
           const realIdx = playtestState.opponentDeck.indexOf(chosen.id);
           if (realIdx !== -1) {
@@ -48273,6 +48347,7 @@ function checkAndTriggerHoloescudo(skillId, owner = 'player') {
       {
         text: `🛡️ Activar Holoescudo (Portar hasta ${maxToEquip} desde el Deck)`,
         action: () => {
+          if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed(owner);   // Resaca SP346: usó el efecto de una Skill en su cementerio
           if (eligibleSlots.length === 1) {
             proceedEquip(eligibleSlots[0].index);
           } else {
@@ -55055,6 +55130,7 @@ function checkAndTriggerMareoSP389(cardId, owner = 'player', ctx = {}, testOptio
     {
       text: `🌀 Activar Mareo: Barajar al deck 1 Skill portada del adversario`,
       action: () => {
+        if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed(owner);   // Resaca SP346: usó el efecto de una Skill en su cementerio
         if (eligibleTargets.length === 1) {
           resolveShuffle(eligibleTargets[0]);
         } else {
@@ -55367,6 +55443,7 @@ function checkAndTriggerDescuido(skillId, isEquipped = true, owner = 'player') {
     {
       text: "💥 Activar ¡Descuido! (Enviar al cementerio 1 carta al azar de la mano del rival)",
       action: () => {
+        if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed(owner);   // Resaca SP346: usó el efecto de una Skill en su cementerio
         playtestState.descuidoUsedThisTurn = true;
         if (playtestState.opponentHand.length === 0) {
           updatePlaytestView();
@@ -55421,6 +55498,7 @@ function checkAndTriggerDescuidoOpponent(skillId, isEquipped = true, owner = 'op
     {
       text: "💥 [Rival] Activar ¡Descuido! (Enviar al cementerio 1 carta al azar de tu mano)",
       action: () => {
+        if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed(owner);   // Resaca SP346: usó el efecto de una Skill en su cementerio
         playtestState.opponentDescuidoUsedThisTurn = true;
         if (playtestState.hand.length === 0) {
           updatePlaytestView();
@@ -56235,6 +56313,7 @@ function showPlayerDeckContextMenu(e) {
     {
       text: "⚡ [Aumentar vigor BBX-SP417] Activar efecto desde Cementerio",
       action: () => {
+        if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed('player');   // Resaca SP346: usó el efecto de una Skill en su cementerio
         executeAumentarVigorSP417('player');
       }
     },
@@ -56551,6 +56630,7 @@ function checkAndTriggerAnheloSP352(skillId, owner = 'player') {
     return;
   }
 
+  if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed(owner);   // Resaca SP346: usó el efecto de una Skill en su cementerio
   if (owner === 'player') {
     playtestState.opponentGraveEffectsBlockedThisTurn = true;
     addLog(`[Efecto Anhelo BBX-SP352] ¡Enviada al cementerio por una batalla! Por el resto de este turno, tu adversario no puede usar efectos de cartas en su cementerio.`, 'var(--accent-purple)');
@@ -57063,6 +57143,7 @@ function checkAndTriggerVoluntadDelAguaSP421(cardId, owner = 'player', ctx = {},
     {
       text: "⚡ Activar Voluntad del agua (BBX-SP421): Enviar 1 Skill de Marina del deck al cementerio y portar otra de nombre diferente",
       action: () => {
+        if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed(owner);   // Resaca SP346: usó el efecto de una Skill en su cementerio
         executeVoluntadDelAguaSP421('player', testOptions, onDone);
       }
     },
@@ -60234,6 +60315,7 @@ function checkAndTriggerFuegoDigital(cardId, fromZone = 'deck', owner = 'player'
     if (onDone) onDone(false);
     return false;
   }
+  if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed(owner);   // Resaca SP346: usó el efecto de una Skill en su cementerio
 
   const resolvePutToBench = (chosenCandidate) => {
     if (!chosenCandidate) {
@@ -60353,6 +60435,7 @@ function checkAndTriggerTajoVentada(cardId, owner = 'player', ctx = {}, testOpti
     return false;
   }
 
+  if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed(owner);   // Resaca SP346: usó el efecto de una Skill en su cementerio
   const targetSlot = lynaSlots[0];
   targetSlot.skills = targetSlot.skills || [];
   const countToEquip = Math.min(2, eligibleSkills.length);
@@ -60438,6 +60521,7 @@ function checkAndTriggerPorAlla(cardId, owner = 'player', ctx = {}, testOptions 
     if (onDone) onDone(false);
     return false;
   }
+  if (typeof notifySkillInGraveEffectUsed === 'function') notifySkillInGraveEffectUsed(owner);   // Resaca SP346: usó el efecto de una Skill en su cementerio
 
   const resolveAddLyna = (chosenCandidate) => {
     if (!chosenCandidate) {
