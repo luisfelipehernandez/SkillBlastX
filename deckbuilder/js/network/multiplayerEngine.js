@@ -36,6 +36,32 @@ const MultiplayerEngine = (() => {
   const pendingGraveInterceptorTimers = new Map();
   const recentExplicitGraveTriggers = new Map();
 
+  const TURN_WORKER_URL = 'https://skillblast-turn.evilbardock2-0.workers.dev';
+
+  async function fetchTurnIceServers() {
+    let resp;
+    try {
+      resp = await fetch(TURN_WORKER_URL, { method: 'POST' });
+    } catch (err) {
+      throw new Error('No se pudo conectar al servidor TURN para proteger tu IP. Revisa tu conexión e inténtalo de nuevo.');
+    }
+
+    if (!resp.ok) {
+      throw new Error(`El servidor TURN respondió con error (${resp.status}). No se iniciará conexión directa para proteger tu IP.`);
+    }
+
+    const data = await resp.json();
+    if (!data || !data.iceServers) {
+      throw new Error('El servidor TURN no devolvió credenciales válidas. No se iniciará conexión directa.');
+    }
+
+    const servers = Array.isArray(data.iceServers) ? data.iceServers : [data.iceServers];
+    if (servers.length === 0) {
+      throw new Error('Lista de servidores TURN vacía. No se iniciará conexión directa.');
+    }
+    return servers;
+  }
+
   // Generador de código de sala limpio y legible (ej: SBX-7K9A)
   function generateRoomCode() {
     const chars = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
@@ -125,13 +151,12 @@ const MultiplayerEngine = (() => {
     if (statusText) statusText.textContent = "Conectando al servidor de salas...";
 
     try {
+      const iceServers = await fetchTurnIceServers();
       peer = new Peer(peerId, {
         debug: 1,
         config: {
-          iceServers: [
-            { urls: 'stun:stun.l.google.com:19302' },
-            { urls: 'stun:stun1.l.google.com:19302' }
-          ]
+          iceServers,
+          iceTransportPolicy: 'relay'
         }
       });
 
@@ -219,13 +244,12 @@ const MultiplayerEngine = (() => {
     }
 
     try {
+      const iceServers = await fetchTurnIceServers();
       peer = new Peer({
         debug: 1,
         config: {
-          iceServers: [
-            { urls: 'stun:stun.l.google.com:19302' },
-            { urls: 'stun:stun1.l.google.com:19302' }
-          ]
+          iceServers,
+          iceTransportPolicy: 'relay'
         }
       });
 
