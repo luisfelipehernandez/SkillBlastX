@@ -7,7 +7,7 @@ import json
 # Forzar a WebView2 a usar una carpeta de caché temporal limpia para descartar la caché persistente
 os.environ['WEBVIEW2_USER_DATA_FOLDER'] = os.path.join(tempfile.gettempdir(), 'SkillBlastX_WV2_Cache')
 
-from bottle import Bottle, static_file, run, request, response
+from bottle import Bottle, static_file, run, request, response, HTTPError
 
 # Detectar si estamos en un ejecutable empaquetado por PyInstaller
 if getattr(sys, 'frozen', False) and hasattr(sys, '_MEIPASS'):
@@ -50,6 +50,15 @@ def list_mazos():
 def get_mazo(filename):
     mazos_dir = get_mazos_dir()
     return static_file(filename, root=mazos_dir)
+
+@app.hook('before_request')
+def validate_local_post():
+    if request.method == 'POST':
+        origin = request.headers.get('Origin')
+        host = request.headers.get('Host')
+        if (origin is not None and origin != 'http://localhost:39200') or host != 'localhost:39200':
+            response.status = 403
+            raise HTTPError(403, 'Acceso denegado')
 
 @app.route('/api/mazos', method='POST')
 def save_mazo():

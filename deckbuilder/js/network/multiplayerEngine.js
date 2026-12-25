@@ -38,6 +38,22 @@ const MultiplayerEngine = (() => {
 
   const TURN_WORKER_URL = 'https://skillblast-turn.evilbardock2-0.workers.dev';
 
+  function escapeHtml(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function isValidCardId(cardId) {
+    return typeof cardId === 'string' &&
+      typeof cardsDatabase !== 'undefined' &&
+      cardsDatabase !== null &&
+      Object.prototype.hasOwnProperty.call(cardsDatabase, cardId);
+  }
+
   async function fetchTurnIceServers() {
     let resp;
     try {
@@ -390,17 +406,23 @@ const MultiplayerEngine = (() => {
 
         case 'ACTION_PLAY_CHARACTER':
           // El rival jugó un personaje a su campo
-          executeRemotePlayCharacter(packet.slot, packet.cardId, packet.isEvolucion);
+          if (isValidCardId(packet.cardId)) {
+            executeRemotePlayCharacter(packet.slot, packet.cardId, packet.isEvolucion);
+          }
           break;
 
         case 'ACTION_PLAY_SKILL':
           // El rival equipó una skill a su personaje
-          executeRemotePlaySkill(packet.slot, packet.cardId);
+          if (isValidCardId(packet.cardId)) {
+            executeRemotePlaySkill(packet.slot, packet.cardId);
+          }
           break;
 
         case 'ACTION_ACTIVATE_BENCH':
           // El rival activó un efecto de banca
-          executeRemoteBenchActivation(packet.slot, packet.cardId);
+          if (isValidCardId(packet.cardId)) {
+            executeRemoteBenchActivation(packet.slot, packet.cardId);
+          }
           break;
 
         case 'ACTION_ATTACK':
@@ -425,7 +447,9 @@ const MultiplayerEngine = (() => {
 
         case 'REMOTE_GRAVE_TRIGGER':
           // Una carta propia fue enviada a nuestro cementerio por acción del rival
-          handleRemoteGraveTrigger(packet.cardId, packet.context || {});
+          if (isValidCardId(packet.cardId)) {
+            handleRemoteGraveTrigger(packet.cardId, packet.context || {});
+          }
           break;
 
         case 'REQUEST_PROTECTION_DECISION':
@@ -456,20 +480,24 @@ const MultiplayerEngine = (() => {
         case 'SYNC_LOG':
           // Sincronización de registro de efecto en el Duel Log
           if (packet.text && typeof addLog === 'function') {
-            addLog(`🌐 [Rival] ${packet.text}`, 'var(--accent-purple)');
+            addLog(`🌐 [Rival] ${escapeHtml(packet.text)}`, 'var(--accent-purple)');
           }
           break;
 
         case 'ACTION_REVEAL_CARDS':
           // El rival está revelando cartas una por una (ej: ¡Desatar!, Investigación, Tagero, Marina)
           if (Array.isArray(packet.cardIds) && typeof revealCardsSequentially === 'function') {
-            revealCardsSequentially(packet.cardIds, packet.title || '[Rival] Revelando Cartas', null, true);
+            const validCardIds = packet.cardIds.filter(isValidCardId);
+            if (validCardIds.length > 0) {
+              const safeTitle = packet.title ? escapeHtml(packet.title) : '[Rival] Revelando Cartas';
+              revealCardsSequentially(validCardIds, safeTitle, null, true);
+            }
           }
           break;
 
         case 'ACTION_CARD_ACTIVATED':
           // El rival activó un efecto: mostrar el showcase central de activación en nuestra pantalla
-          if (packet.cardId && typeof window !== 'undefined' && window.AnimationEngine && typeof window.AnimationEngine.showCardActivation === 'function') {
+          if (isValidCardId(packet.cardId) && typeof window !== 'undefined' && window.AnimationEngine && typeof window.AnimationEngine.showCardActivation === 'function') {
             window.AnimationEngine.showCardActivation(packet.cardId, 'opponent');
           }
           break;

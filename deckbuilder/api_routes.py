@@ -2,6 +2,15 @@ import os
 import json
 from bottle import request, response
 
+def _is_valid_local_post():
+    origin = request.headers.get('Origin')
+    host = request.headers.get('Host')
+    if (origin is not None and origin != 'http://localhost:39200') or host != 'localhost:39200':
+        response.status = 403
+        response.content_type = 'application/json'
+        return False
+    return True
+
 def register_routes(app, base_dir, external_dir):
     def get_mazos_dir():
         mazos_dir = os.path.join(external_dir, 'mazos')
@@ -31,12 +40,16 @@ def register_routes(app, base_dir, external_dir):
 
     @app.route('/api/mazos/delete', method='POST')
     def delete_mazo_post():
+        if not _is_valid_local_post():
+            return json.dumps({'success': False, 'error': 'Acceso denegado'})
         data = request.json or {}
         filename = data.get('filename', '').replace('..', '').replace('/', '').replace('\\', '').strip()
         return delete_mazo(filename)
 
     @app.route('/api/mazos/rename', method='POST')
     def rename_mazo():
+        if not _is_valid_local_post():
+            return json.dumps({'success': False, 'error': 'Acceso denegado'})
         data = request.json or {}
         old_name = data.get('oldName', '').replace('..', '').replace('/', '').replace('\\', '').strip()
         new_name = data.get('newName', '').replace('..', '').replace('/', '').replace('\\', '').strip()

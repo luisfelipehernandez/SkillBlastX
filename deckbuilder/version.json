@@ -1,6 +1,6 @@
 {
-  "version": "1.2.8",
-  "version_code": 21,
+  "version": "1.2.9",
+  "version_code": 22,
   "release_date": "2026-11-02",
   "name": "Skill Blast X",
   "description": "Correccion de reactividad en slots de skills al desatar/destruir cartas y reposicionamiento visual de skills en descanso (tap).",
